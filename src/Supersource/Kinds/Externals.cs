@@ -28,7 +28,7 @@ public static class Externals
 
         int found = 0;
 
-        for (long i = 0; i < src.NodeCount; i++)
+        for (long i = Source.NextLive(in src, 0); i < src.NodeCount; i = Source.NextLive(in src, i + 1))
         {
             NodeId node = new NodeId(i);
             if (!src.IsLive(node) || src.Nodes[i].Kind != ids.ExternalRef)

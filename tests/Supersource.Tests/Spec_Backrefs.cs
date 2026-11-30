@@ -230,13 +230,13 @@ public class Spec_Backrefs
         Backrefs index = default;
         Backrefs.Build(in w.Src, ref index);
 
-        int[] start = index.Start;
+        IdTable<BackrefRun> runs = index.Runs;
         Backref[] entries = index.Entries;
 
         SourceBuild.SetPayload(ref w.Src, w.Root, Encoding.UTF8.GetBytes("edited"));
         Backrefs.Build(in w.Src, ref index);
 
-        Assert.Same(start, index.Start);
+        Assert.Same(runs, index.Runs);
         Assert.Same(entries, index.Entries);
         AssertMatchesTheScan(in w.Src);
     }

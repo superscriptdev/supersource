@@ -254,7 +254,7 @@ public static class StockRules
         ref RuleViolation[] into,
         int found)
     {
-        for (long i = 0; i < src.NodeCount; i++)
+        for (long i = Source.NextLive(in src, 0); i < src.NodeCount; i = Source.NextLive(in src, i + 1))
         {
             NodeId node = new NodeId(i);
             if (!src.IsLive(node))
@@ -286,7 +286,7 @@ public static class StockRules
         ref RuleViolation[] into,
         int found)
     {
-        for (long i = 0; i < src.NodeCount; i++)
+        for (long i = Source.NextLive(in src, 0); i < src.NodeCount; i = Source.NextLive(in src, i + 1))
         {
             NodeId node = new NodeId(i);
             if (!src.IsLive(node))
@@ -319,7 +319,7 @@ public static class StockRules
         ref RuleViolation[] into,
         int found)
     {
-        for (long i = 0; i < src.NodeCount; i++)
+        for (long i = Source.NextLive(in src, 0); i < src.NodeCount; i = Source.NextLive(in src, i + 1))
         {
             NodeId node = new NodeId(i);
             if (!src.IsLive(node))
@@ -347,7 +347,7 @@ public static class StockRules
         ref RuleViolation[] into,
         int found)
     {
-        for (long i = 0; i < src.NodeCount; i++)
+        for (long i = Source.NextLive(in src, 0); i < src.NodeCount; i = Source.NextLive(in src, i + 1))
         {
             NodeId node = new NodeId(i);
             if (!src.IsLive(node) || !KindTable.HasSchema(in table, src.Nodes[i].Kind))
@@ -389,7 +389,7 @@ public static class StockRules
         ref RuleViolation[] into,
         int found)
     {
-        for (long i = 0; i < src.NodeCount; i++)
+        for (long i = Source.NextLive(in src, 0); i < src.NodeCount; i = Source.NextLive(in src, i + 1))
         {
             NodeId node = new NodeId(i);
             if (!src.IsLive(node))

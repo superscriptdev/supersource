@@ -525,15 +525,14 @@ public static class SourceWrite
     static void WriteNodes(ref ByteWriter w, in SourceFile file, int[] kindSlot, int[] relationSlot)
     {
         int runs = 0;
-        bool inRun = false;
-        for (long i = 0; i < file.Src.NodeCount; i++)
+        long last = -2;
+        for (long i = Source.NextLive(in file.Src, 0); i < file.Src.NodeCount; i = Source.NextLive(in file.Src, i + 1))
         {
-            bool live = file.Src.Nodes[i].IsLive;
-            if (live && !inRun)
+            if (i != last + 1)
             {
                 runs++;
             }
-            inRun = live;
+            last = i;
         }
 
         w.UVar((ulong)runs);
@@ -542,10 +541,10 @@ public static class SourceWrite
         long at = 0;
         while (at < file.Src.NodeCount)
         {
-            if (!file.Src.Nodes[at].IsLive)
+            at = Source.NextLive(in file.Src, at);
+            if (at >= file.Src.NodeCount)
             {
-                at++;
-                continue;
+                break;
             }
 
             long start = at;
@@ -673,7 +672,7 @@ public static class SourceWrite
         int[] relations = new int[file.Table.RelationCount];
         int relationCount = 0;
 
-        for (long i = 0; i < file.Src.NodeCount; i++)
+        for (long i = Source.NextLive(in file.Src, 0); i < file.Src.NodeCount; i = Source.NextLive(in file.Src, i + 1))
         {
             if (!file.Src.Nodes[i].IsLive)
             {

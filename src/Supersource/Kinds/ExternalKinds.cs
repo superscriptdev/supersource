@@ -278,7 +278,7 @@ public static class ExternalKinds
     public static NodeId FindDependency(in Source src, in Ids ids, SourceId source, ContentHash hash, string locator)
     {
         bool byLocator = source.IsNone && hash.IsNone;
-        for (long i = 0; i < src.NodeCount; i++)
+        for (long i = Source.NextLive(in src, 0); i < src.NodeCount; i = Source.NextLive(in src, i + 1))
         {
             NodeId node = new NodeId(i);
             if (!src.IsLive(node) || src.Nodes[i].Kind != ids.Dependency || !SourceWalk.IsContiguous(in src, node))

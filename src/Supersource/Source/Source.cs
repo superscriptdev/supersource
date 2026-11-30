@@ -72,8 +72,11 @@ public struct Source
 
     public SourceId Identity;
 
-    /// <summary>Nodes indexed by durable slot ID, including the empty slots of deleted nodes.</summary>
-    public Node[] Nodes;
+    /// <summary>
+    /// Nodes indexed by durable slot ID, including the empty slots of deleted nodes, which take no
+    /// memory where a whole page of ids holds no node (<see cref="IdTable{T}"/>).
+    /// </summary>
+    public IdTable<Node> Nodes;
 
     /// <summary>
     /// Number of allocated IDs, including deleted nodes. Allocation increases it; deletion does
@@ -82,10 +85,10 @@ public struct Source
     public long NodeCount;
 
     /// <summary>Cold, parallel to <see cref="Nodes"/>: how much room each run has.</summary>
-    public RunCapacity[] Capacities;
+    public IdTable<RunCapacity> Capacities;
 
     /// <summary>Per-node cache revisions, also incremented when a descendant changes. Not serialized.</summary>
-    public int[] NodeRevision;
+    public IdTable<int> NodeRevision;
 
     /// <summary>Ordered child runs containing source-local node indices.</summary>
     public long[] Children;
@@ -138,9 +141,9 @@ public struct Source
 
         Source src = default;
         src.Identity = SourceId.None;
-        src.Nodes = new Node[nodeCapacity];
-        src.Capacities = new RunCapacity[nodeCapacity];
-        src.NodeRevision = new int[nodeCapacity];
+        src.Nodes = IdTable<Node>.Create(nodeCapacity);
+        src.Capacities = IdTable<RunCapacity>.Create(nodeCapacity);
+        src.NodeRevision = IdTable<int>.Create(nodeCapacity);
         src.NodeCount = 0;
         src.Children = new long[nodeCapacity * 2];
         src.ChildArenaUsed = 0;
@@ -175,15 +178,56 @@ public struct Source
     /// <summary>Number of ids below the next id that hold no node. Undo may restore them.</summary>
     public int DeletedNodeCount()
     {
-        int dead = 0;
-        for (long i = 0; i < NodeCount; i++)
+        return (int)(NodeCount - LiveNodeCount());
+    }
+
+    /// <summary>How many nodes the source holds, visiting only the pages of ids that held one.</summary>
+    public long LiveNodeCount()
+    {
+        long live = 0;
+        for (long i = NextLive(in this, 0); i < NodeCount; i = NextLive(in this, i + 1))
         {
-            if ((Nodes[i].Flags & NodeFlags.Live) == 0)
-            {
-                dead++;
-            }
+            live++;
         }
-        return dead;
+        return live;
+    }
+
+    /// <summary>
+    /// The first id from <paramref name="from"/> on that holds a node, or <see cref="NodeCount"/>
+    /// when none does. A page of ids no node has used is passed over whole, so a walk over a source's
+    /// nodes, <c>for (i = NextLive(src, 0); i &lt; src.NodeCount; i = NextLive(src, i + 1))</c>,
+    /// costs in proportion to its nodes rather than to every id it handed out.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static long NextLive(in Source src, long from)
+    {
+        if (from < 0) from = 0;
+        while (from < src.NodeCount)
+        {
+            if (!src.Nodes.Holds(from))
+            {
+                from = IdTable<Node>.NextPage(from);
+                continue;
+            }
+            if ((src.Nodes[from].Flags & NodeFlags.Live) != 0)
+            {
+                return from;
+            }
+            from++;
+        }
+        return src.NodeCount;
+    }
+
+    /// <summary>
+    /// Gives an id's page entries of its own in every per-id table, so the id can take a node.
+    /// Called for an id before it is given one.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static void Take(ref Source src, long id)
+    {
+        src.Nodes.Take(id);
+        src.Capacities.Take(id);
+        src.NodeRevision.Take(id);
     }
 
     // Runs are bump-allocated; relocating one leaves its old storage for compaction.
@@ -392,23 +436,42 @@ public struct Source
         return offset;
     }
 
-    /// <summary>Resizes the parallel node, capacity and revision arrays together.</summary>
+    /// <summary>
+    /// Room in the per-id tables for <paramref name="needed"/> ids, every one of which can then be
+    /// written: each page below it gets entries of its own. For a source whose ids run far past its
+    /// nodes, <see cref="ReserveIds"/> and <see cref="Take"/> keep the room to the pages its nodes use.
+    /// </summary>
     public static void EnsureNodeCapacity(ref Source src, long needed)
+    {
+        ReserveIds(ref src, needed);
+        for (long id = 0; id < needed; id = IdTable<Node>.NextPage(id))
+        {
+            Take(ref src, id);
+        }
+    }
+
+    /// <summary>
+    /// Room in the per-id tables for <paramref name="needed"/> ids, grown together, with no entries
+    /// for the pages of the new ids: an id is written only after <see cref="Take"/> gives its page
+    /// entries, as adding a node and reading a file do. So a source whose edits used millions of ids
+    /// and keeps a few thousand nodes takes memory for those pages alone.
+    /// </summary>
+    public static void ReserveIds(ref Source src, long needed)
     {
         if (src.Nodes.Length >= needed)
         {
             return;
         }
 
-        int size = src.Nodes.Length < 4 ? 4 : src.Nodes.Length;
+        long size = src.Nodes.Length < 4 ? 4 : src.Nodes.Length;
         while (size < needed)
         {
             size *= 2;
         }
 
-        Array.Resize(ref src.Nodes, size);
-        Array.Resize(ref src.Capacities, size);
-        Array.Resize(ref src.NodeRevision, size);
+        src.Nodes = src.Nodes.Grown(size);
+        src.Capacities = src.Capacities.Grown(size);
+        src.NodeRevision = src.NodeRevision.Grown(size);
     }
 
     static void EnsureChildCapacity(ref Source src, int needed)

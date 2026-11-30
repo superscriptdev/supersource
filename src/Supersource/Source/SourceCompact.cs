@@ -21,7 +21,7 @@ public static class SourceCompact
         int children = 0;
         int refs = 0;
 
-        for (long i = 0; i < src.NodeCount; i++)
+        for (long i = Source.NextLive(in src, 0); i < src.NodeCount; i = Source.NextLive(in src, i + 1))
         {
             // A mapping is not space this source handed out: a payload in one is neither used
             // nor waste.
@@ -89,7 +89,7 @@ public static class SourceCompact
         int children = 0;
         int refs = 0;
 
-        for (long i = 0; i < src.NodeCount; i++)
+        for (long i = Source.NextLive(in src, 0); i < src.NodeCount; i = Source.NextLive(in src, i + 1))
         {
             payloadBytes += src.Nodes[i].PayloadLength;
             children += src.Nodes[i].ChildCount;
@@ -114,9 +114,9 @@ public static class SourceCompact
         into.Stamp = src.Stamp;
 
         long slots = src.NodeCount < 4 ? 4 : src.NodeCount;
-        into.Nodes = new Node[slots];
-        into.Capacities = new RunCapacity[slots];
-        into.NodeRevision = new int[slots];
+        into.Nodes = IdTable<Node>.Create(slots);
+        into.Capacities = IdTable<RunCapacity>.Create(slots);
+        into.NodeRevision = IdTable<int>.Create(slots);
         into.NodeCount = src.NodeCount;
         into.Children = new long[children < 4 ? 4 : children];
         into.Refs = new Ref[refs < 4 ? 4 : refs];
@@ -131,8 +131,17 @@ public static class SourceCompact
         into.EdgeData = new byte[labelBytes < 16 ? 16 : labelBytes];
         into.EdgeDataUsed = 0;
 
+        // Every id whose page holds entries of its own, so a deleted node's revision carries over
+        // too. A page of ids no node used stays empty.
         for (long i = 0; i < src.NodeCount; i++)
         {
+            if (!src.Nodes.Holds(i))
+            {
+                i = IdTable<Node>.NextPage(i) - 1;
+                continue;
+            }
+            Source.Take(ref into, i);
+
             // Everything that is not an arena offset carries over untouched, including the
             // per-node revision: compaction is not an edit.
             into.Nodes[i] = src.Nodes[i];

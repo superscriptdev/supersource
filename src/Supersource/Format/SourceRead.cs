@@ -673,7 +673,7 @@ public static class SourceRead
     {
         for (long i = 0; i < src.NodeCount; i++)
         {
-            if (src.Nodes[i].IsLive)
+            if (src.Nodes[i].IsLive || !src.Nodes.Holds(i))
             {
                 continue;
             }
@@ -755,8 +755,17 @@ public static class SourceRead
             throw new FormatCorruptException("the source claims " + nextId + " ids, more than this build can hold");
         }
 
+        // Sized by what the section holds rather than by the next id, which a long history of edits
+        // takes far past the nodes there are. Every node takes at least three bytes, its kind and
+        // its two run counts, and is the child of one other at most, so the section's length bounds
+        // both the nodes and the children. The per-id tables are pages, and a page gets entries of
+        // its own when a node of it is read, so the ids no node holds cost nothing.
         int count = (int)nextId;
-        Source src = Source.Create(count < 4 ? 4 : count);
+        long span = r.Remaining;
+        int rows = (int)Math.Clamp(Math.Min(count, span / 3 + 1), 4, int.MaxValue);
+        Source src = Source.Create(4);
+        src.Children = new long[rows];
+        src.Refs = new Ref[Math.Max(rows / 2, 4)];
         src.Identity = file.Src.Identity;
         src.Root = file.Src.Root;
 
@@ -764,15 +773,8 @@ public static class SourceRead
             ? -1
             : Source.AddMappedSegment(ref src, mapping.Base, mapping.Length);
 
-        Source.EnsureNodeCapacity(ref src, count);
+        Source.ReserveIds(ref src, count);
         src.NodeCount = count;
-        for (int i = 0; i < count; i++)
-        {
-            src.Nodes[i] = default;
-            src.Nodes[i].Parent = NodeId.None;
-            src.Capacities[i] = default;
-            src.NodeRevision[i] = 0;
-        }
 
         // Fixed lengths by file slot, so a node whose length is not written can be read.
         int[] kindLength = new int[kinds.Length];
@@ -808,7 +810,7 @@ public static class SourceRead
         }
 
         // Containment from the child lists: one parent each, and only a live node can be one.
-        for (int i = 0; i < count; i++)
+        for (long i = Source.NextLive(in src, 0); i < count; i = Source.NextLive(in src, i + 1))
         {
             int offset = src.Nodes[i].ChildOffset;
             for (int c = 0; c < src.Nodes[i].ChildCount; c++)
@@ -833,6 +835,7 @@ public static class SourceRead
         ref ByteReader r, ref Source src, long i, int count, KindId[] kinds, RelationId[] relations,
         int[] kindLength, int[] relationLength, int mapped)
     {
+        Source.Take(ref src, i);
         src.Nodes[i].Flags = NodeFlags.Live;
 
         ulong kindField = r.UVar();
@@ -960,6 +963,8 @@ public static class SourceRead
 
         for (int i = 0; i < count; i++)
         {
+            // These versions write every id, a deleted node's too, so every page gets entries.
+            Source.Take(ref src, i);
             src.Nodes[i] = default;
             src.Capacities[i] = default;
             src.NodeRevision[i] = 0;
@@ -1083,6 +1088,8 @@ public static class SourceRead
 
         for (int i = 0; i < count; i++)
         {
+            // Version 1 writes every id, a deleted node's too, so every page gets entries.
+            Source.Take(ref src, i);
             src.Nodes[i] = default;
             src.Capacities[i] = default;
             src.NodeRevision[i] = 0;

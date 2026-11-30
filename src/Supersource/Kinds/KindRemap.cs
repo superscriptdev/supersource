@@ -31,6 +31,13 @@ public static class KindRemap
 
         for (long i = 0; i < src.NodeCount; i++)
         {
+            // A page of ids no node used holds nothing to remap, and is shared, so is never written.
+            if (!src.Nodes.Holds(i))
+            {
+                i = IdTable<Node>.NextPage(i) - 1;
+                continue;
+            }
+
             int kind = src.Nodes[i].Kind.Value;
             src.Nodes[i].Kind = kind >= 0 && kind < kinds.Length ? kinds[kind] : KindId.Unknown;
 

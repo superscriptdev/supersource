@@ -49,7 +49,7 @@ public static class SourceValidate
                 "root names a slot that is not live");
         }
 
-        for (long i = 0; i < src.NodeCount; i++)
+        for (long i = Source.NextLive(in src, 0); i < src.NodeCount; i = Source.NextLive(in src, i + 1))
         {
             NodeId id = new NodeId(i);
             if (!src.IsLive(id))
@@ -172,7 +172,7 @@ public static class SourceValidate
             }
         }
 
-        for (long i = 0; i < src.NodeCount; i++)
+        for (long i = Source.NextLive(in src, 0); i < src.NodeCount; i = Source.NextLive(in src, i + 1))
         {
             if (src.IsLive(new NodeId(i)) && !seen[i])
             {

@@ -567,10 +567,22 @@ struct Node {                        // 48 bytes, asserted
 Every kind uses the same layout, and payload bytes are stored apart from it, so storage code
 preserves a node without understanding its content. Tests assert the size and field offsets.
 
-`Source` is `Node[]` plus four arenas the runs point into: `Children`, `Refs`, `Blob` and
-`EdgeData`. Growing a run past its capacity moves it to the end of its arena and abandons the old
-span, so an arena carries a high-water mark rather than a live count; `SourceCompact` rebuilds the
-arenas and keeps every id. A deleted node's slot is empty: no kind, no payload, no runs.
+`Source` is a table of nodes by id plus four arenas the runs point into: `Children`, `Refs`, `Blob`
+and `EdgeData`. Growing a run past its capacity moves it to the end of its arena and abandons the
+old span, so an arena carries a high-water mark rather than a live count; `SourceCompact` rebuilds
+the arenas and keeps every id. A deleted node's slot is empty: no kind, no payload, no runs.
+
+The tables by id, `Nodes`, `Capacities` and `NodeRevision`, are `IdTable`s: pages of 256 ids, where
+every page none of whose ids holds a node is one shared empty page. A source edited for weeks has
+handed out many more ids than it holds nodes, and its live nodes gather in runs, so it takes memory
+for the pages its nodes are in. SuperGUI held about 160,000 nodes among 1.9 million ids on 30
+November 2026, and reading it took 26 MB instead of 188 MB. An entry is read and written as
+an array's is, and an id is written only once its page has entries of its own: adding a node and
+reading a file take the page (`Source.Take`), `ReserveIds` makes room without taking pages, and
+`EnsureNodeCapacity` takes every page below the room it makes. A walk over the live nodes,
+`for (i = Source.NextLive(src, 0); i < src.NodeCount; i = Source.NextLive(src, i + 1))`, passes an
+empty page whole, as reading, hashing, writing, validating and `Backrefs` do, so each costs in
+proportion to the nodes.
 
 The blob is segmented, so total payload storage can exceed one `byte[]`. A payload is addressed by
 a 64-bit segment and offset and has a 64-bit length, so one payload has no size limit. An owned

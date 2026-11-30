@@ -45,11 +45,12 @@ public static class SourceBuild
     /// <summary>Allocates the next durable ID without attaching it to a parent.</summary>
     public static NodeId AddNode(ref Source src, KindId kind)
     {
-        Source.EnsureNodeCapacity(ref src, src.NodeCount + 1);
+        Source.ReserveIds(ref src, src.NodeCount + 1);
 
         long index = src.NodeCount;
         src.NodeCount++;
 
+        Source.Take(ref src, index);
         src.Nodes[index] = default;
         src.Capacities[index] = default;
         src.NodeRevision[index] = 0;
@@ -94,18 +95,14 @@ public static class SourceBuild
         long index = id.Index;
         if (index >= src.NodeCount)
         {
-            Source.EnsureNodeCapacity(ref src, index + 1);
-            for (long gap = src.NodeCount; gap < index; gap++)
-            {
-                src.Nodes[gap] = default;
-                src.Nodes[gap].Parent = NodeId.None;
-                src.Capacities[gap] = default;
-                src.NodeRevision[gap] = 0;
-            }
+            // The ids between were never handed out, so their entries are as a new table has them.
+            Source.ReserveIds(ref src, index + 1);
+            Source.Take(ref src, index);
             src.NodeRevision[index] = 0;
             src.NodeCount = index + 1;
         }
 
+        Source.Take(ref src, index);
         src.Nodes[index] = default;
         src.Capacities[index] = default;
         src.Nodes[index].Kind = kind;

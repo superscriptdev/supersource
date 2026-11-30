@@ -109,6 +109,12 @@ public static class KindRename
         int moved = 0;
         for (long i = 0; i < src.NodeCount; i++)
         {
+            // A page of ids no node used holds no kind, and is shared, so is never written.
+            if (!src.Nodes.Holds(i))
+            {
+                i = IdTable<Node>.NextPage(i) - 1;
+                continue;
+            }
             if (src.Nodes[i].Kind == retired)
             {
                 src.Nodes[i].Kind = survivor;
@@ -121,7 +127,7 @@ public static class KindRename
     static int MoveRelation(ref Source src, RelationId retired, RelationId survivor)
     {
         int moved = 0;
-        for (long i = 0; i < src.NodeCount; i++)
+        for (long i = Source.NextLive(in src, 0); i < src.NodeCount; i = Source.NextLive(in src, i + 1))
         {
             int offset = src.Nodes[i].RefOffset;
             int count = src.Nodes[i].RefCount;

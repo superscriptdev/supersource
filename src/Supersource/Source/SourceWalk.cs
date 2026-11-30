@@ -189,7 +189,7 @@ public static class SourceWalk
         }
 
         int found = 0;
-        for (long i = 0; i < src.NodeCount; i++)
+        for (long i = Source.NextLive(in src, 0); i < src.NodeCount; i = Source.NextLive(in src, i + 1))
         {
             if ((src.Nodes[i].Flags & NodeFlags.Live) == 0)
             {
@@ -228,7 +228,7 @@ public static class SourceWalk
         }
 
         int found = 0;
-        for (long i = 0; i < src.NodeCount; i++)
+        for (long i = Source.NextLive(in src, 0); i < src.NodeCount; i = Source.NextLive(in src, i + 1))
         {
             if ((src.Nodes[i].Flags & NodeFlags.Live) == 0)
             {

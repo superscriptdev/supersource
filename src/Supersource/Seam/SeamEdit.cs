@@ -135,14 +135,8 @@ public sealed class SeamEdit : IDisposable
     {
         long from = file.Src.NodeCount;
         if (next <= from) return;
-        Source.EnsureNodeCapacity(ref file.Src, next);
-        for (long i = from; i < next; i++)
-        {
-            file.Src.Nodes[i] = default;
-            file.Src.Nodes[i].Parent = NodeId.None;
-            file.Src.Capacities[i] = default;
-            file.Src.NodeRevision[i] = 0;
-        }
+        // Ids never handed out have the entries a new table has, so there is nothing to clear.
+        Source.ReserveIds(ref file.Src, next);
         file.Src.NodeCount = next;
     }
 

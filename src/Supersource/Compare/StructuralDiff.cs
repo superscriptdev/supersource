@@ -351,7 +351,7 @@ public static class StructuralDiff
     /// <summary>Deletes obsolete nodes after moves have preserved surviving descendants.</summary>
     static int Disappear(ref Source working, in Source after, ref Operation[] into, int found)
     {
-        for (long i = 0; i < working.NodeCount; i++)
+        for (long i = Source.NextLive(in working, 0); i < working.NodeCount; i = Source.NextLive(in working, i + 1))
         {
             NodeId node = new NodeId(i);
             if (!working.IsLive(node))

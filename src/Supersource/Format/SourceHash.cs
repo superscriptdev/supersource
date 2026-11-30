@@ -65,19 +65,19 @@ public static class SourceHash
         bool[] kinds = new bool[table.KindCount];
         bool[] relations = new bool[table.RelationCount];
 
-        for (long i = 0; i < src.NodeCount; i++)
+        // Each name as the hash writes it, made once: a source names a few dozen kinds and
+        // relations, and hundreds of thousands of nodes and references.
+        byte[][] kindNames = new byte[table.KindCount][];
+        byte[][] relationNames = new byte[table.RelationCount][];
+
+        for (long i = Source.NextLive(in src, 0); i < src.NodeCount; i = Source.NextLive(in src, i + 1))
         {
             NodeId node = new NodeId(i);
-            if (!src.IsLive(node))
-            {
-                continue;
-            }
-
             KindId kind = src.Nodes[i].Kind;
             Mark(kinds, kind.Value);
 
             w.UVar((ulong)i);
-            Name(ref w, KindTable.NameOf(in table, kind));
+            Named(ref w, kindNames, kind.Value, KindTable.NameOf(in table, kind));
 
             long length = SourceWalk.PayloadLength(in src, node);
             w.UVar((ulong)length);
@@ -109,7 +109,7 @@ public static class SourceHash
             for (int r = 0; r < refs.Length; r++)
             {
                 Mark(relations, refs[r].Relation.Value);
-                Name(ref w, KindTable.RelationNameOf(in table, refs[r].Relation));
+                Named(ref w, relationNames, refs[r].Relation.Value, KindTable.RelationNameOf(in table, refs[r].Relation));
                 w.SVar(refs[r].Target.Index);
                 ReadOnlySpan<byte> data = SourceWalk.EdgeData(in src, in refs[r]);
                 w.UVar((ulong)data.Length);
@@ -177,6 +177,28 @@ public static class SourceHash
         byte[] text = Encoding.UTF8.GetBytes(name.Name ?? string.Empty);
         w.UVar((ulong)text.Length);
         w.Bytes(text);
+    }
+
+    /// <summary>
+    /// The bytes <see cref="Name"/> writes for a handle's name, kept in <paramref name="made"/> the
+    /// first time. A handle outside the table is written each time, as it has no place to keep.
+    /// </summary>
+    static void Named(ref ByteWriter w, byte[][] made, int handle, QualifiedName name)
+    {
+        if (handle < 0 || handle >= made.Length)
+        {
+            Name(ref w, name);
+            return;
+        }
+
+        byte[] bytes = made[handle];
+        if (bytes == null)
+        {
+            ByteWriter once = ByteWriter.Create(32);
+            Name(ref once, name);
+            bytes = made[handle] = once.Buffer.AsSpan(0, once.Length).ToArray();
+        }
+        w.Bytes(bytes);
     }
 
     static int[] Sorted(bool[] used, QualifiedName[] names)
