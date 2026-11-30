@@ -157,10 +157,10 @@ public sealed class SeamClient : IDisposable
 
     /// <summary>
     /// Sends operations, encoded as one journal entry with the kinds and relations it names beyond
-    /// the session's own, as a write of the revision they were made against, and answers what the
-    /// session did with them.
+    /// the session's own, as a write of the revision they were made against, with a line saying why
+    /// when there is one, and answers what the session did with them.
     /// </summary>
-    public SeamAnswer Write(long revision, string writer, SeamWriter kind, in SeamEntry entry)
+    public SeamAnswer Write(long revision, string writer, SeamWriter kind, in SeamEntry entry, string why = null)
     {
         var w = new Frame(lease.Source == null ? Apply : ApplyIn);
         w.Bytes(lease.Token);
@@ -174,6 +174,7 @@ public sealed class SeamClient : IDisposable
         w.Bytes(entry.KindNames);
         w.Bytes(entry.RelationNames);
         w.Bytes(entry.Schemas);
+        w.Bytes(Encoding.UTF8.GetBytes(why ?? ""));
         Send(w.Finish());
         while (true)
         {
@@ -182,8 +183,8 @@ public sealed class SeamClient : IDisposable
             switch (frame[4])
             {
                 case Applied: { long at = r.Word(); r.Whole(); return new SeamAnswer(SeamOutcome.Applied, at, 0, null); }
-                case Held: { long proposal = r.Word(); string why = r.Text(); r.Whole(); return new SeamAnswer(SeamOutcome.Held, 0, proposal, why); }
-                case Refused: { string why = r.Text(); r.Whole(); return new SeamAnswer(SeamOutcome.Refused, 0, 0, why); }
+                case Held: { long proposal = r.Word(); string sentence = r.Text(); r.Whole(); return new SeamAnswer(SeamOutcome.Held, 0, proposal, sentence); }
+                case Refused: { string sentence = r.Text(); r.Whole(); return new SeamAnswer(SeamOutcome.Refused, 0, 0, sentence); }
             }
             // A frame meant for everyone joined, such as the writer's arrival, is not this tool's answer.
         }

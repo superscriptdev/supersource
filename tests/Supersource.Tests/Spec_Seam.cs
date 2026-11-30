@@ -171,6 +171,7 @@ public class Spec_Seam : IDisposable
             NodeId added = SourceBuild.AddNode(ref copy.Src, paragraph);
             SourceBuild.AppendChild(ref copy.Src, copy.Src.Root, added);
             using (SeamEdit.As("Claude Code", SeamWriter.Agent))
+            using (SeamEdit.Says("a paragraph for the summary"))
                 answer = edit.Send(in copy, "supersource put", SeamWriter.Tool, out int operations);
             SourceFile.Close(ref copy);
         }
@@ -180,7 +181,8 @@ public class Spec_Seam : IDisposable
         Assert.Equal(SeamOutcome.Held, answer.Outcome);
         Assert.Equal(7, answer.Proposal);
         Assert.Equal("held by the open session as proposal 7: Ada's setting holds an agent's writes for her", SeamEdit.Said(answer));
-        // The apply: the token, the revision read, the writer's name and kind, and the entry.
+        // The apply: the token, the revision read, the writer's name and kind, the entry, and the
+        // writer's line saying why.
         int at = 5;
         Assert.Equal(token, Field(apply, ref at));
         Assert.Equal(41, Long(apply, ref at));
@@ -188,6 +190,7 @@ public class Spec_Seam : IDisposable
         Assert.Equal((long)SeamWriter.Agent, Long(apply, ref at));
         var entry = new SeamEntry(Field(apply, ref at), Long(apply, ref at), Long(apply, ref at),
             Field(apply, ref at), Field(apply, ref at), Field(apply, ref at));
+        Assert.Equal("a paragraph for the summary", Encoding.UTF8.GetString(Field(apply, ref at)));
         Assert.Equal(apply.Length, at);
         Assert.Equal(3, SourceWalk.ChildCount(Replayed(sent, entry), new NodeId(0)) + 1);
     }

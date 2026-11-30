@@ -180,7 +180,7 @@ public sealed class SeamEdit : IDisposable
             if (operations == 0) return new SeamAnswer(SeamOutcome.Applied, Revision, 0, null);
             string agent = Environment.GetEnvironmentVariable(AgentVariable);
             var who = Acting.Value ?? (string.IsNullOrEmpty(agent) ? (writer, kind) : (agent, SeamWriter.Agent));
-            return client.Write(Revision, who.Name, who.Kind, in entry);
+            return client.Write(Revision, who.Name, who.Kind, in entry, Saying.Value);
         }
         finally
         {
@@ -312,6 +312,27 @@ public sealed class SeamEdit : IDisposable
 
     // It flows with the call into a thread the call starts, as the command line runs each verb on one.
     static readonly System.Threading.AsyncLocal<(string Name, SeamWriter Kind)?> Acting = new();
+
+    /// <summary>
+    /// The line a write carries saying why, while a scope is open: a live project keeps it with the
+    /// change in its history (Quire docs/history-model.md, "Every change says why"). A verb opens one
+    /// for its `--why`, and an agent gives one with each write.
+    /// </summary>
+    public static IDisposable Says(string why)
+    {
+        string before = Saying.Value;
+        Saying.Value = why;
+        return new Unsay(before);
+    }
+
+    static readonly System.Threading.AsyncLocal<string> Saying = new();
+
+    sealed class Unsay : IDisposable
+    {
+        readonly string before;
+        public Unsay(string before) => this.before = before;
+        public void Dispose() => Saying.Value = before;
+    }
 
     /// <summary>
     /// Who reads through the seam: the agent an MCP server acts for, or the one its variable names

@@ -17,10 +17,12 @@ public static class Edit
         bool dryRun = false;
         string expected = null;
         string library = null;
+        string why = null;
         if (args.Length < 3) return Usage();
         for (int i = 3; i < args.Length; i++)
         {
             if (args[i] == "--dry-run" && !dryRun) dryRun = true;
+            else if (args[i] == "--why" && why == null && i + 1 < args.Length) why = args[++i];
             else if (args[i] == "--kinds" && library == null && i + 1 < args.Length)
             {
                 library = args[++i];
@@ -125,7 +127,10 @@ public static class Edit
                 Console.WriteLine("dry run: " + step + " edit(s) checked; " + (seam == null ? "file unchanged" : "nothing sent"));
                 return 0;
             }
-            if (seam != null) return Sent(seam, in file, "supersource edit", step);
+            if (seam != null)
+            {
+                using (Supersource.Seam.SeamEdit.Says(why)) return Sent(seam, in file, "supersource edit", step);
+            }
             if (File.Exists(args[1] + ".writing"))
                 return Refuse("a .writing sibling already exists; preserve it before retrying");
             if (!SourceWrite.Replace(ref file, args[1], out string refusal)) return Refuse(refusal);
@@ -173,7 +178,7 @@ public static class Edit
     {
         Console.Error.WriteLine(
             "usage: edit <file> <edits.json> [--kinds <source.ss>] [--dry-run] "
-            + "[--expect-hash <sha256>]");
+            + "[--expect-hash <sha256>] [--why <line>]");
         return 1;
     }
 

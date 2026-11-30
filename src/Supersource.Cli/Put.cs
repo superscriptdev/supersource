@@ -30,11 +30,13 @@ public static class Put
         string library = null;
         string expected = null;
         bool dryRun = false;
+        string why = null;
 
         for (int i = 2; i < args.Length; i++)
         {
             string arg = args[i];
             if (arg == "--dry-run" && !dryRun) dryRun = true;
+            else if (arg == "--why" && why == null && i + 1 < args.Length) why = args[++i];
             else if (arg == "--text" && inline == null && i + 1 < args.Length) inline = args[++i];
             else if (arg == "--kinds" && library == null && i + 1 < args.Length) library = args[++i];
             else if (arg == "--expect-hash" && expected == null && i + 1 < args.Length)
@@ -124,7 +126,10 @@ public static class Put
                 Console.WriteLine("dry run: " + state.Steps + " edit(s) checked; " + (seam == null ? "file unchanged" : "nothing sent"));
                 return 0;
             }
-            if (seam != null) return Edit.Sent(seam, in file, "supersource put", state.Steps);
+            if (seam != null)
+            {
+                using (Supersource.Seam.SeamEdit.Says(why)) return Edit.Sent(seam, in file, "supersource put", state.Steps);
+            }
             if (File.Exists(path + ".writing"))
                 return Refuse("a .writing sibling already exists; preserve it before retrying");
             if (!SourceWrite.Replace(ref file, path, out string refusal)) return Refuse(refusal);
@@ -154,7 +159,7 @@ public static class Put
     {
         Console.Error.WriteLine(
             "usage: put <file> (<text-file> | - | --text <text>) [--kinds <source.ss>] [--dry-run] "
-            + "[--expect-hash <sha256>]");
+            + "[--expect-hash <sha256>] [--why <line>]");
         return 1;
     }
 

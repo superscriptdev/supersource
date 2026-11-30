@@ -127,8 +127,8 @@ public static class Program
     {
         w.WriteLine("  new <out.ss> --root <kind> [--label t] [--kinds <source.ss>] [--identity mint|<hex>] [--force]  create a source");
         w.WriteLine("  declare <library.ss> <declaration.json> [--dry-run]  declare this library's kinds and relations");
-        w.WriteLine("  put <file> (<text> | - | --text t) [--kinds <source.ss>] [--dry-run] [--expect-hash <sha256>]  write text as cat prints it back");
-        w.WriteLine("  edit <file> <edits.json> [--kinds <source.ss>] [--dry-run] [--expect-hash <sha256>]  apply a checked batch");
+        w.WriteLine("  put <file> (<text> | - | --text t) [--kinds <source.ss>] [--dry-run] [--expect-hash <sha256>] [--why <line>]  write text as cat prints it back; --why: a line saying why, which a live project keeps with the change");
+        w.WriteLine("  edit <file> <edits.json> [--kinds <source.ss>] [--dry-run] [--expect-hash <sha256>] [--why <line>]  apply a checked batch");
         w.WriteLine("  --help                              show usage");
         w.WriteLine("  cat <file> [n]                       print the graph, or the subtree under n, as put reads it");
         w.WriteLine("  node <file> <n>                      inspect one node, its children and references");
