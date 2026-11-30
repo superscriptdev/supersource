@@ -96,6 +96,25 @@ public static class Program
             Console.Error.WriteLine("no such file");
             return 2;
         }
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            // A command that breaks inside says what broke and where, and fails, rather than ending
+            // the process it runs in, which may be a test host or an agent's server running many.
+            Console.Error.WriteLine(args[0] + " stopped on a fault in the tool: " + error.GetType().Name + ": " + error.Message + Where(error));
+            return 4;
+        }
+    }
+
+    /// <summary>Where an exception was thrown, as " at Type.Method (File.cs:line)", or empty when the trace says nothing.</summary>
+    static string Where(Exception error)
+    {
+        var frames = new System.Diagnostics.StackTrace(error, true).GetFrames();
+        if (frames == null || frames.Length == 0 || frames[0].GetMethod() == null) return "";
+        var top = frames[0];
+        var method = top.GetMethod();
+        string at = " at " + method.DeclaringType?.Name + "." + method.Name;
+        string file = top.GetFileName();
+        return file == null ? at : at + " (" + Path.GetFileName(file) + ":" + top.GetFileLineNumber() + ")";
     }
 
     public static bool TryRun(string[] args, out int code)

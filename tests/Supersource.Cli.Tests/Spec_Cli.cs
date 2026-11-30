@@ -65,6 +65,25 @@ public class Spec_Cli : IDisposable
         Assert.Equal("outer tool help", output.ToString());
     }
 
+    [Fact]
+    public void A_command_that_breaks_inside_fails_and_says_where_rather_than_ending_the_process()
+    {
+        var error = new StringWriter();
+        var previous = Console.Error;
+        int code;
+        try
+        {
+            Console.SetError(error);
+            code = Program.Dispatch(new[] { "broken" },
+                (string[] args, out int c) => throw new IndexOutOfRangeException("Index was outside the bounds of the array."),
+                writer => writer.Write("outer tool help"));
+        }
+        finally { Console.SetError(previous); }
+        Assert.Equal(4, code);
+        Assert.StartsWith("broken stopped on a fault in the tool: IndexOutOfRangeException: Index was outside the bounds of the array.", error.ToString());
+        Assert.Contains(" at ", error.ToString());
+    }
+
     [Theory]
     [InlineData("n0")]
     [InlineData("0")]

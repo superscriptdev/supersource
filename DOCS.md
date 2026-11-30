@@ -730,7 +730,9 @@ node and its immediate children's ids, not their descendants.
 Exit 0 means the command completed, not that it found nothing: `missing` and `deps` succeed while
 reporting unresolved references, and `rules` succeeds with findings that do not block. Exit 1 is a
 usage error, exit 2 an unreadable or corrupt input, exit 3 a failed check, a refused operation or a
-contested merge. `roundtrip` makes and removes a `<file>.roundtrip` sibling and `upgrade` a
+contested merge, and exit 4 a fault in the tool itself, which it names with the place it was thrown
+from on stderr. A fault ends the command and leaves the process running, as a test host or an MCP
+server runs many commands in one. `roundtrip` makes and removes a `<file>.roundtrip` sibling and `upgrade` a
 `<file>.migrating` one.
 
 ## Layers, and the tools each owns
