@@ -58,12 +58,15 @@ public sealed class SeamEdit : IDisposable
     /// The session holding the file at a path, with the source as it stands there, or false when
     /// no live lease holds the file. A live project may answer that the file holds the session's
     /// revision, and then the source is the file's bytes. A live project that holds no session of
-    /// the source says so by giving no names and no block, and then the file is all there is and the
-    /// verb works on the file as with no lease, so a write never makes the project load a source
-    /// nobody has open. A lease whose session cannot be reached, or that refuses the ask, throws,
-    /// since writing the file under a live lease would race the session.
+    /// the source says so by giving no names and no block, and then the file is all there is: a read
+    /// works on the file as with no lease. A write, which <paramref name="writes"/> says this is, still
+    /// goes to the project, made against the file at revision 0 with every kind and relation named,
+    /// and the project loads the source before it takes the write, so the write lands, or is held
+    /// back, as every other write does (Quire docs/live-project.md, phases 1 and 2). A lease whose
+    /// session cannot be reached, or that refuses the ask, throws, since writing the file under a live
+    /// lease would race the session.
     /// </summary>
-    public static bool Open(string path, out SeamEdit edit)
+    public static bool Open(string path, out SeamEdit edit, bool writes = false)
     {
         edit = null;
         if (!Lease.Find(path, out Lease lease)) return false;
@@ -72,7 +75,8 @@ public sealed class SeamEdit : IDisposable
         {
             var reader = Reader();
             SeamState state = client.State(reader.Name, reader.Kind);
-            if (state.Source == null && state.IdsFrom < 0 && state.KindNames.Length == 0 && state.RelationNames.Length == 0 && state.Path == null)
+            if (state.Source == null && state.IdsFrom < 0 && state.KindNames.Length == 0 && state.RelationNames.Length == 0 && state.Path == null
+                && !(writes && lease.Source != null))
             {
                 client.Dispose();
                 return false;

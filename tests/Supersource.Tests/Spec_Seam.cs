@@ -259,6 +259,48 @@ public class Spec_Seam : IDisposable
     }
 
     [Fact]
+    public void A_source_no_session_of_a_live_project_holds_is_read_from_its_file_and_written_through_the_project()
+    {
+        var made = Chapter(out KindId paragraph);
+        byte[] bytes = SourceWrite.ToBytes(in made);
+        SourceFile.Close(ref made);
+        string project = Path.Combine(dir, "unheld");
+        Directory.CreateDirectory(project);
+        File.WriteAllText(Path.Combine(project, "project.ss"), "");
+        string source = Path.Combine(project, "a.ss");
+        File.WriteAllBytes(source, bytes);
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        // The project holds no session of a.ss: no revision, no block, no names and no file to read.
+        Task session = Task.Run(() =>
+        {
+            for (int i = 0; i < 2; i++)
+            {
+                using TcpClient tool = listener.AcceptTcpClient();
+                NetworkStream s = tool.GetStream();
+                Frame(s);
+                Send(s, 39, w => { Word(w, 0); Word(w, -1); Bytes(w, Array.Empty<byte>()); Bytes(w, Array.Empty<byte>()); Bytes(w, Array.Empty<byte>()); });
+            }
+        });
+        File.WriteAllText(Lease.PathOf(Path.Combine(project, "project.ss")), new Lease("Super Studio", port, new byte[] { 3 }, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 60_000).Text());
+
+        // A read works on the file as with no lease.
+        Assert.False(SeamEdit.Open(source, out _));
+        // A write goes to the project, made against the file at revision 0, which the project loads first.
+        Assert.True(SeamEdit.Open(source, out SeamEdit edit, writes: true));
+        using (edit)
+        {
+            Assert.Equal(0, edit.Revision);
+            Assert.Equal(bytes, edit.Bytes);
+            Assert.Equal(-1, edit.IdsFrom);
+            Assert.False(edit.Good);
+        }
+        Assert.True(session.Wait(10000));
+        listener.Stop();
+    }
+
+    [Fact]
     public void A_kind_and_a_relation_the_session_lacks_travel_beside_the_journal_and_the_session_declares_them()
     {
         var made = Chapter(out KindId paragraph);

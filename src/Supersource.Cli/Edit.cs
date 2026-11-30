@@ -47,7 +47,7 @@ public static class Edit
             // While a session holds the file, the edits go to the session's source and then to
             // the session, which writes the file when it saves.
             string before = null;
-            if (Supersource.Seam.SeamEdit.Open(args[1], out seam))
+            if (Supersource.Seam.SeamEdit.Open(args[1], out seam, writes: expected == null))
             {
                 if (expected != null)
                     return Refuse("a session holds the file, and --expect-hash names the file's bytes, which are not what the session holds; read it again and edit without --expect-hash");
