@@ -65,6 +65,17 @@ public enum BranchAct : long
     Theirs = 4,
 }
 
+/// <summary>What a tool does to a lock over a part, numbered as the project's wire numbers it.</summary>
+public enum LockAct : long
+{
+    /// <summary>Takes a lock, or renews one's own.</summary>
+    Take = 0,
+    /// <summary>Lets go of one's own lock.</summary>
+    Release = 1,
+    /// <summary>Breaks whoever's lock, which everyone sees.</summary>
+    Break = 2,
+}
+
 /// <summary>The session refused a tool's ask, in a sentence a person or a model can act on.</summary>
 public sealed class SeamRefusal : Exception
 {
@@ -95,6 +106,8 @@ public sealed class SeamClient : IDisposable
     // docs/live-project.md, phase 6). A live project's ask and write name a branch after their
     // other fields when they read or write one.
     const byte BranchIn = 40, BranchSaid = 41;
+    // A tool's act on a lock over a part, answered as an act on a branch is (phase 7).
+    const byte LockIn = 42;
     const int Header = 5;
     const int FrameLimit = 64 << 20;
 
@@ -236,6 +249,34 @@ public sealed class SeamClient : IDisposable
         w.Word((long)act);
         w.Bytes(Encoding.UTF8.GetBytes(part ?? ""));
         Send(w.Finish());
+        return Said();
+    }
+
+    /// <summary>
+    /// An act on a lock over a part of the live project's source, as the participant named actor:
+    /// taking one for lastsMs milliseconds, or renewing one's own, which holds anyone else's change
+    /// to the part for the holder; letting go of one's own; or breaking whoever's, which everyone
+    /// sees. The part is a declaration's name or a node as `n123`. Answers whether the project did
+    /// it, and what it said.
+    /// </summary>
+    public (bool Done, string Words) Lock(string actor, SeamWriter actorKind, string part, LockAct act, long lastsMs)
+    {
+        if (lease.Source == null) throw new SeamRefusal("only a live project keeps locks taken from outside, and the session holding this source is not one");
+        var w = new Frame(LockIn);
+        w.Bytes(lease.Token);
+        w.Bytes(Encoding.UTF8.GetBytes(lease.Source));
+        w.Bytes(Encoding.UTF8.GetBytes(actor ?? ""));
+        w.Word((long)actorKind);
+        w.Bytes(Encoding.UTF8.GetBytes(part ?? ""));
+        w.Word((long)act);
+        w.Word(lastsMs);
+        Send(w.Finish());
+        return Said();
+    }
+
+    // The project's answer to an act on a branch or a lock: whether it was done, and its words.
+    (bool Done, string Words) Said()
+    {
         while (true)
         {
             byte[] frame = Receive();
