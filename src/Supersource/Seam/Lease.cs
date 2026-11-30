@@ -64,6 +64,12 @@ public readonly record struct Lease(string Holder, int Port, byte[] Token, long 
         return false;
     }
 
+    /// <summary>
+    /// Whether the live lease that holds a source is this process's own: the process hosts the
+    /// project, saves each source it holds after every change, and so reads the files as they are.
+    /// </summary>
+    public static bool HeldHere(string source) => Found(source, out Lease lease) && own.ContainsKey(lease.Port);
+
     static bool Found(string source, out Lease lease)
     {
         lease = default;

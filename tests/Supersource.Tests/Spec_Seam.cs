@@ -203,6 +203,7 @@ public class Spec_Seam : IDisposable
         Assert.True(Lease.Find(source, out _));
         Lease.Listening(port);
         Assert.False(Lease.Find(source, out _));
+        Assert.True(Lease.HeldHere(source));
         listener.Stop();
     }
 
