@@ -228,6 +228,7 @@ public class Spec_Seam : IDisposable
             Assert.Equal(12, edit.Revision);
             Assert.Equal(good, edit.Bytes);
             Assert.Equal(nodes + 50, edit.IdsFrom);
+            Assert.True(edit.Good);
         }
         Assert.True(session.Wait(10000));
         listener.Stop();

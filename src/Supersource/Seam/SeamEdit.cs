@@ -31,6 +31,9 @@ public sealed class SeamEdit : IDisposable
     /// </summary>
     public readonly long IdsFrom;
 
+    /// <summary>Whether the session gave this reader the project's last good state, read from the file the project keeps it in, rather than the live state.</summary>
+    public readonly bool Good;
+
     // The session's kinds and relations in its own order, as section bodies, when the source is
     // read from the file; empty otherwise. Whether a live project said to read the file.
     readonly byte[] kindNames, relationNames;
@@ -45,6 +48,7 @@ public sealed class SeamEdit : IDisposable
         Revision = state.Revision;
         Bytes = bytes;
         IdsFrom = state.IdsFrom;
+        Good = state.Path != null;
         kindNames = state.KindNames;
         relationNames = state.RelationNames;
         fromFile = state.Source == null;
