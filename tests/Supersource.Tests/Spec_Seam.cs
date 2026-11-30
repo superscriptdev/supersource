@@ -193,6 +193,20 @@ public class Spec_Seam : IDisposable
     }
 
     [Fact]
+    public void A_lease_naming_a_port_this_process_listens_on_is_its_own_and_holds_nothing_for_it()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        string source = Path.Combine(dir, "own.ss");
+        File.WriteAllText(Lease.PathOf(source), new Lease("Super Studio", port, new byte[] { 1 }, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 60_000).Text());
+        Assert.True(Lease.Find(source, out _));
+        Lease.Listening(port);
+        Assert.False(Lease.Find(source, out _));
+        listener.Stop();
+    }
+
+    [Fact]
     public void A_reader_of_a_live_project_says_who_it_is_and_reads_the_last_good_state_from_the_file_the_project_names()
     {
         var made = Chapter(out KindId paragraph);

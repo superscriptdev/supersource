@@ -40,12 +40,31 @@ public readonly record struct Lease(string Holder, int Port, byte[] Token, long 
     public bool LiveAt(long now) => Expires > now;
 
     /// <summary>
+    // The loopback ports this process listens on, so a lease naming one is the process's own.
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<int, bool> own = new();
+
+    /// <summary>
+    /// Notes that this process listens on a port, as a program's listener does once it starts. A
+    /// lease giving that port is the process's own, so a program that hosts a live project reads
+    /// its sources' files as a program in no project does, and never waits on its own answer.
+    /// </summary>
+    public static void Listening(int port) => own[port] = true;
+
     /// The live lease that holds a source: the lease beside its file, which a server of that one
     /// source or a live project of that one file keeps, or else the lease of the live project its
     /// folder is in, beside the `project.ss` of the nearest folder above it that holds one. False
-    /// when neither is there, cannot be read, is of another version, or has expired.
+    /// when neither is there, cannot be read, is of another version, or has expired, and when the
+    /// lease is this process's own (<see cref="Listening"/>).
     /// </summary>
     public static bool Find(string source, out Lease lease)
+    {
+        if (!Found(source, out lease)) return false;
+        if (!own.ContainsKey(lease.Port)) return true;
+        lease = default;
+        return false;
+    }
+
+    static bool Found(string source, out Lease lease)
     {
         lease = default;
         string full;
