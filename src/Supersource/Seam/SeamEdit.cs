@@ -34,6 +34,9 @@ public sealed class SeamEdit : IDisposable
     /// <summary>Whether the session gave this reader the project's last good state, read from the file the project keeps it in, rather than the live state.</summary>
     public readonly bool Good;
 
+    /// <summary>The branch read and written, or null for the live state (Quire docs/live-project.md, phase 6).</summary>
+    public readonly string Branch;
+
     // The session's kinds and relations in its own order, as section bodies, when the source is
     // read from the file; empty otherwise. Whether a live project said to read the file.
     readonly byte[] kindNames, relationNames;
@@ -41,9 +44,10 @@ public sealed class SeamEdit : IDisposable
 
     readonly SeamClient client;
 
-    SeamEdit(Lease lease, SeamClient client, in SeamState state, byte[] bytes)
+    SeamEdit(Lease lease, SeamClient client, in SeamState state, byte[] bytes, string branch)
     {
         Lease = lease;
+        Branch = branch;
         this.client = client;
         Revision = state.Revision;
         Bytes = bytes;
@@ -74,7 +78,8 @@ public sealed class SeamEdit : IDisposable
         try
         {
             var reader = Reader();
-            SeamState state = client.State(reader.Name, reader.Kind);
+            string branch = lease.Source == null ? null : BranchOf(reader);
+            SeamState state = client.State(reader.Name, reader.Kind, branch);
             if (state.Source == null && state.IdsFrom < 0 && state.KindNames.Length == 0 && state.RelationNames.Length == 0 && state.Path == null
                 && !(writes && lease.Source != null))
             {
@@ -83,7 +88,7 @@ public sealed class SeamEdit : IDisposable
             }
             // A reader given the project's last good state reads the file the project keeps it in.
             string read = state.Path == null || lease.Folder == null ? path : System.IO.Path.Combine(lease.Folder, state.Path.Replace('/', System.IO.Path.DirectorySeparatorChar));
-            edit = new SeamEdit(lease, client, in state, state.Source ?? File.ReadAllBytes(read));
+            edit = new SeamEdit(lease, client, in state, state.Source ?? File.ReadAllBytes(read), branch);
             return true;
         }
         catch
@@ -180,7 +185,7 @@ public sealed class SeamEdit : IDisposable
             if (operations == 0) return new SeamAnswer(SeamOutcome.Applied, Revision, 0, null);
             string agent = Environment.GetEnvironmentVariable(AgentVariable);
             var who = Acting.Value ?? (string.IsNullOrEmpty(agent) ? (writer, kind) : (agent, SeamWriter.Agent));
-            return client.Write(Revision, who.Name, who.Kind, in entry, Saying.Value);
+            return client.Write(Revision, who.Name, who.Kind, in entry, Saying.Value, Branch);
         }
         finally
         {
@@ -292,8 +297,14 @@ public sealed class SeamEdit : IDisposable
         section.Length == 0 ? Array.Empty<QualifiedName>() : SourceRead.ReadNames(ByteReader.Over(section), SourceWrite.FormatMajor);
 
     /// <summary>What a verb says of an answer, in one line.</summary>
-    public static string Said(SeamAnswer answer) => answer.Outcome switch
+    public static string Said(SeamAnswer answer) => Said(answer, null);
+
+    /// <summary>What a verb says of an answer to a write into a branch, or the live state when the
+    /// branch is null, in one line.</summary>
+    public static string Said(SeamAnswer answer, string branch) => answer.Outcome switch
     {
+        SeamOutcome.Applied when branch != null => "applied to the branch " + branch + " at its revision " + answer.Revision
+            + "; it lands as one action with `superscript branch <file> land " + (branch.Contains(' ') ? "\"" + branch + "\"" : branch) + "`",
         SeamOutcome.Applied => "applied to the open session at revision " + answer.Revision + ", which writes the file when it saves",
         SeamOutcome.Held => "held by the open session as proposal " + answer.Proposal + ": " + answer.Sentence,
         _ => "refused by the open session: " + answer.Sentence,
@@ -333,6 +344,52 @@ public sealed class SeamEdit : IDisposable
         public Unsay(string before) => this.before = before;
         public void Dispose() => Saying.Value = before;
     }
+
+    /// <summary>
+    /// The branch a verb reads and writes while a scope is open: a name, or the empty string for the
+    /// live state. A verb opens one for its `--branch` or `--live`, and an MCP tool call for its
+    /// `branch` or `live`.
+    /// </summary>
+    public static IDisposable In(string branch)
+    {
+        string before = Branching.Value;
+        Branching.Value = branch;
+        return new Unbranch(before);
+    }
+
+    static readonly System.Threading.AsyncLocal<string> Branching = new();
+
+    sealed class Unbranch : IDisposable
+    {
+        readonly string before;
+        public Unbranch(string before) => this.before = before;
+        public void Dispose() => Branching.Value = before;
+    }
+
+    /// <summary>
+    /// The branch a reader works in, or null for the live state (Quire docs/live-project.md,
+    /// decision 2): the one a scope or the variable names, the empty string or `live` naming the
+    /// live state; else an agent works in a branch of its own, named for it, and a person or a
+    /// tool works live.
+    /// </summary>
+    public static string BranchOf((string Name, SeamWriter Kind) reader)
+    {
+        string named = Branching.Value ?? Environment.GetEnvironmentVariable(BranchVariable);
+        if (named != null) return named.Length == 0 || named == "live" ? null : named;
+        return reader.Kind == SeamWriter.Agent ? reader.Name : null;
+    }
+
+    /// <summary>The branch the reader of this process works in, as <see cref="BranchOf"/> says.</summary>
+    public static string CurrentBranch() => BranchOf(Reader());
+
+    /// <summary>Who acts through the seam now, as a read or a write names it.</summary>
+    public static (string Name, SeamWriter Kind) Actor() => Reader();
+
+    /// <summary>
+    /// The variable naming the branch a process works in, the task's branch an agent's shell sets
+    /// once, or `live` for the live state; a verb's `--branch` and `--live` win over it.
+    /// </summary>
+    public const string BranchVariable = "SUPERSOURCE_BRANCH";
 
     /// <summary>
     /// Who reads through the seam: the agent an MCP server acts for, or the one its variable names

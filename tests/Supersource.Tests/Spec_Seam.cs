@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Buffers.Binary;
 using System.IO;
 using System.Linq;
@@ -251,14 +252,98 @@ public class Spec_Seam : IDisposable
         Assert.True(session.Wait(10000));
         listener.Stop();
 
-        // The ask: the token, the source's path, and who reads it.
+        // The ask: the token, the source's path, who reads it, and the branch it works in, an
+        // agent's own by default (Quire docs/live-project.md, decision 2).
         Assert.Equal(37, ask[4]);
         int at = 5;
         Assert.Equal(token, Field(ask, ref at));
         Assert.Equal("a.ss", Encoding.UTF8.GetString(Field(ask, ref at)));
         Assert.Equal("Agent A", Encoding.UTF8.GetString(Field(ask, ref at)));
         Assert.Equal((long)SeamWriter.Agent, Long(ask, ref at));
+        Assert.Equal("Agent A", Encoding.UTF8.GetString(Field(ask, ref at)));
         Assert.Equal(ask.Length, at);
+    }
+
+    [Fact]
+    public void A_branch_named_or_the_live_state_goes_with_the_ask_and_an_act_on_a_branch_answers_in_words()
+    {
+        string project = Path.Combine(dir, "branches");
+        Directory.CreateDirectory(Path.Combine(project, ".superscript", "good"));
+        File.WriteAllText(Path.Combine(project, "project.ss"), "");
+        string source = Path.Combine(project, "a.ss");
+        var made = Chapter(out KindId paragraph);
+        File.WriteAllBytes(Path.Combine(project, ".superscript", "good", "a.ss"), SourceWrite.ToBytes(in made));
+        SourceFile.Close(ref made);
+        byte[] token = { 7 };
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var asks = new List<byte[]>();
+        Task session = Task.Run(() =>
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                using TcpClient tool = listener.AcceptTcpClient();
+                NetworkStream s = tool.GetStream();
+                byte[] ask = Frame(s);
+                asks.Add(ask);
+                if (ask[4] == 40)
+                    Send(s, 41, w => { Word(w, 0); Bytes(w, Encoding.UTF8.GetBytes("The branch plus waits for its author to settle what live work changed too: add.")); });
+                else
+                    Send(s, 39, w => { Word(w, 0); Word(w, 90); Bytes(w, Array.Empty<byte>()); Bytes(w, Array.Empty<byte>()); Bytes(w, Encoding.UTF8.GetBytes(".superscript/good/a.ss")); });
+            }
+        });
+        File.WriteAllText(Lease.PathOf(Path.Combine(project, "project.ss")), new Lease("Super Studio", port, token, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 60_000).Text());
+
+        // An agent working live, as its person let it, names no branch; one naming a branch names it.
+        using (SeamEdit.As("Agent A", SeamWriter.Agent))
+        {
+            using (SeamEdit.In(""))
+            {
+                Assert.True(SeamEdit.Open(source, out SeamEdit live));
+                Assert.Null(live.Branch);
+                live.Dispose();
+            }
+            using (SeamEdit.In("plus"))
+            {
+                Assert.True(SeamEdit.Open(source, out SeamEdit branched));
+                Assert.Equal("plus", branched.Branch);
+                Assert.StartsWith("applied to the branch plus at its revision 1", SeamEdit.Said(new SeamAnswer(SeamOutcome.Applied, 1, 0, null), branched.Branch));
+                branched.Dispose();
+            }
+            Assert.True(Lease.Find(source, out Lease lease));
+            using SeamClient client = SeamClient.Connect(lease);
+            var (done, words) = client.Branch("Agent A", SeamWriter.Agent, "plus", BranchAct.Land);
+            Assert.False(done);
+            Assert.Contains("settle", words);
+        }
+        Assert.True(session.Wait(10000));
+        listener.Stop();
+
+        int at = 5;
+        Field(asks[0], ref at);
+        Field(asks[0], ref at);
+        Field(asks[0], ref at);
+        Long(asks[0], ref at);
+        Assert.Equal(asks[0].Length, at);
+        at = 5;
+        Field(asks[1], ref at);
+        Field(asks[1], ref at);
+        Field(asks[1], ref at);
+        Long(asks[1], ref at);
+        Assert.Equal("plus", Encoding.UTF8.GetString(Field(asks[1], ref at)));
+        Assert.Equal(asks[1].Length, at);
+        // The act: the token, the source, who acts, the branch, the act and the part.
+        Assert.Equal(40, asks[2][4]);
+        at = 5;
+        Assert.Equal(token, Field(asks[2], ref at));
+        Assert.Equal("a.ss", Encoding.UTF8.GetString(Field(asks[2], ref at)));
+        Assert.Equal("Agent A", Encoding.UTF8.GetString(Field(asks[2], ref at)));
+        Assert.Equal((long)SeamWriter.Agent, Long(asks[2], ref at));
+        Assert.Equal("plus", Encoding.UTF8.GetString(Field(asks[2], ref at)));
+        Assert.Equal((long)BranchAct.Land, Long(asks[2], ref at));
+        Assert.Equal("", Encoding.UTF8.GetString(Field(asks[2], ref at)));
+        Assert.Equal(asks[2].Length, at);
     }
 
     [Fact]

@@ -166,11 +166,11 @@ public static class Edit
         var answer = seam.Send(in file, verb, Supersource.Seam.SeamWriter.Tool, out int operations);
         if (answer.Outcome == Supersource.Seam.SeamOutcome.Refused)
         {
-            Console.Error.WriteLine(verb.Substring(verb.IndexOf(' ') + 1) + " " + Supersource.Seam.SeamEdit.Said(answer));
+            Console.Error.WriteLine(verb.Substring(verb.IndexOf(' ') + 1) + " " + Supersource.Seam.SeamEdit.Said(answer, seam.Branch));
             return 3;
         }
         Console.WriteLine("sent " + steps + " edit(s) as " + operations + " operation(s)");
-        Console.WriteLine(Supersource.Seam.SeamEdit.Said(answer));
+        Console.WriteLine(Supersource.Seam.SeamEdit.Said(answer, seam.Branch));
         return 0;
     }
 

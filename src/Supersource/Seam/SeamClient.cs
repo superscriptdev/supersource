@@ -50,6 +50,21 @@ public enum SeamWriter : long
     Tool = 2,
 }
 
+/// <summary>What a tool does to a branch of a live project's source, numbered as the project's wire numbers it.</summary>
+public enum BranchAct : long
+{
+    /// <summary>Its parts merge into the live state as one action, and the branch is gone.</summary>
+    Land = 0,
+    /// <summary>The branch is gone, its work kept in history.</summary>
+    Drop = 1,
+    /// <summary>Every branch of the source, a line each.</summary>
+    List = 2,
+    /// <summary>A conflict over a part settled by keeping the branch's version, which lands over the live one.</summary>
+    Mine = 3,
+    /// <summary>A conflict over a part settled by taking the live version in place of the branch's.</summary>
+    Theirs = 4,
+}
+
 /// <summary>The session refused a tool's ask, in a sentence a person or a model can act on.</summary>
 public sealed class SeamRefusal : Exception
 {
@@ -76,6 +91,10 @@ public sealed class SeamClient : IDisposable
     // the session's revision, and take new ids from a block.
     const byte StateAsk = 1, StateFrame = 2, Apply = 3, Applied = 4, Held = 5, Refused = 6;
     const byte StateAskIn = 37, ApplyIn = 38, StateFile = 39;
+    // A tool's act on a branch of a source, and the project's answer to it (Quire
+    // docs/live-project.md, phase 6). A live project's ask and write name a branch after their
+    // other fields when they read or write one.
+    const byte BranchIn = 40, BranchSaid = 41;
     const int Header = 5;
     const int FrameLimit = 64 << 20;
 
@@ -124,7 +143,12 @@ public sealed class SeamClient : IDisposable
     /// <summary>The source as it stands, as <see cref="State()"/> says, read by the participant
     /// named reader: a live project gives a reader whose own work it holds back the live state, and
     /// every other reader the last good state.</summary>
-    public SeamState State(string reader, SeamWriter readerKind)
+    public SeamState State(string reader, SeamWriter readerKind) => State(reader, readerKind, null);
+
+    /// <summary>The source as <see cref="State(string, SeamWriter)"/> says, or, with a branch
+    /// named, the branch's state: a live project answers with the branch's file at its revision,
+    /// or with the last good state at revision 0 for a branch its first write will make.</summary>
+    public SeamState State(string reader, SeamWriter readerKind, string branch)
     {
         var w = new Frame(lease.Source == null ? StateAsk : StateAskIn);
         w.Bytes(lease.Token);
@@ -133,6 +157,7 @@ public sealed class SeamClient : IDisposable
             w.Bytes(Encoding.UTF8.GetBytes(lease.Source));
             w.Bytes(Encoding.UTF8.GetBytes(reader ?? ""));
             w.Word((long)readerKind);
+            if (!string.IsNullOrEmpty(branch)) w.Bytes(Encoding.UTF8.GetBytes(branch));
         }
         Send(w.Finish());
         byte[] frame = Receive();
@@ -158,9 +183,11 @@ public sealed class SeamClient : IDisposable
     /// <summary>
     /// Sends operations, encoded as one journal entry with the kinds and relations it names beyond
     /// the session's own, as a write of the revision they were made against, with a line saying why
-    /// when there is one, and answers what the session did with them.
+    /// when there is one, and answers what the session did with them. With a branch named, a live
+    /// project applies them to that branch of the writer's, made by its first write, and the
+    /// revision is the branch's.
     /// </summary>
-    public SeamAnswer Write(long revision, string writer, SeamWriter kind, in SeamEntry entry, string why = null)
+    public SeamAnswer Write(long revision, string writer, SeamWriter kind, in SeamEntry entry, string why = null, string branch = null)
     {
         var w = new Frame(lease.Source == null ? Apply : ApplyIn);
         w.Bytes(lease.Token);
@@ -175,6 +202,7 @@ public sealed class SeamClient : IDisposable
         w.Bytes(entry.RelationNames);
         w.Bytes(entry.Schemas);
         w.Bytes(Encoding.UTF8.GetBytes(why ?? ""));
+        if (lease.Source != null && !string.IsNullOrEmpty(branch)) w.Bytes(Encoding.UTF8.GetBytes(branch));
         Send(w.Finish());
         while (true)
         {
@@ -187,6 +215,37 @@ public sealed class SeamClient : IDisposable
                 case Refused: { string sentence = r.Text(); r.Whole(); return new SeamAnswer(SeamOutcome.Refused, 0, 0, sentence); }
             }
             // A frame meant for everyone joined, such as the writer's arrival, is not this tool's answer.
+        }
+    }
+
+    /// <summary>
+    /// An act on a branch of the live project's source, as the participant named actor: landing it,
+    /// dropping it, listing every branch of the source (no branch named), or settling a conflict over
+    /// the part named by keeping the branch's version or taking the live one. Answers whether the
+    /// project did it, and what it said, a line a branch for a list.
+    /// </summary>
+    public (bool Done, string Words) Branch(string actor, SeamWriter actorKind, string name, BranchAct act, string part = null)
+    {
+        if (lease.Source == null) throw new SeamRefusal("only a live project keeps branches, and the session holding this source is not one");
+        var w = new Frame(BranchIn);
+        w.Bytes(lease.Token);
+        w.Bytes(Encoding.UTF8.GetBytes(lease.Source));
+        w.Bytes(Encoding.UTF8.GetBytes(actor ?? ""));
+        w.Word((long)actorKind);
+        w.Bytes(Encoding.UTF8.GetBytes(name ?? ""));
+        w.Word((long)act);
+        w.Bytes(Encoding.UTF8.GetBytes(part ?? ""));
+        Send(w.Finish());
+        while (true)
+        {
+            byte[] frame = Receive();
+            var r = new Fields(frame);
+            if (frame[4] == Refused) throw new SeamRefusal(r.Text());
+            if (frame[4] != BranchSaid) continue;
+            long done = r.Word();
+            string words = r.Text();
+            r.Whole();
+            return (done != 0, words);
         }
     }
 

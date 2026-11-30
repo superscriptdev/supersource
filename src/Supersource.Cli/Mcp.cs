@@ -578,7 +578,8 @@ public static class Mcp
                 McpParam.Option("kinds", "a source whose embedded schemas to seed kind names from"),
                 McpParam.Switch("dry-run", "report the operations and write nothing"),
                 McpParam.Option("expect-hash", "refuse unless the file's sha256 matches"),
-                McpParam.Option("why", "a line saying why, which a live project keeps with the change in its history")),
+                McpParam.Option("why", "a line saying why, which a live project keeps with the change in its history"),
+                McpParam.Option("branch", "a branch of a live project to work in, made by its first write; `live` for the live state. Without it an agent works in a branch of its own")),
 
             McpTool.Write("source.edit",
                 "Apply a checked batch of structural edits: insert, set-payload, splice, "
@@ -591,7 +592,8 @@ public static class Mcp
                 McpParam.Option("kinds", "a source whose embedded schemas to seed kind names from"),
                 McpParam.Switch("dry-run", "check the batch and write nothing"),
                 McpParam.Option("expect-hash", "refuse unless the file's sha256 matches"),
-                McpParam.Option("why", "a line saying why, which a live project keeps with the change in its history")),
+                McpParam.Option("why", "a line saying why, which a live project keeps with the change in its history"),
+                McpParam.Option("branch", "a branch of a live project to work in, made by its first write; `live` for the live state. Without it an agent works in a branch of its own")),
         };
     }
 }
