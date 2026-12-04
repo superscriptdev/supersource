@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Security.Cryptography;
 using Supersource.Timeline;
 
@@ -215,6 +216,50 @@ public static class JournalCodec
                     "a journal entry inserted " + op.Node + " where the file says " + recorded +
                     " — the operations before it do not account for every id");
             }
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Applies a journal another holder of the same source recorded, such as an editor handing a
+    /// preview the changes since its last revision, and adds to <paramref name="touched"/> each node
+    /// an operation changed and each parent it changed under, so the holder redoes only what lies
+    /// around them. Every entry is read before any applies, and a journal that names a kind or a
+    /// relation outside <paramref name="kinds"/> and <paramref name="relations"/> applies nothing and
+    /// answers false, as does one of a version this build does not know.
+    /// </summary>
+    public static bool Replay(ByteReader r, ref Source src, KindId[] kinds, RelationId[] relations, List<long> touched)
+    {
+        byte version = r.U8();
+        if (version != Version)
+        {
+            return false;
+        }
+
+        int count = r.UVarCount(SmallestEntry, "journal section");
+        var ops = new Operation[count];
+        for (int i = 0; i < count; i++)
+        {
+            ops[i] = ReadOperation(ref r, kinds, relations);
+            if (NamesKind(ops[i].Kind) && ops[i].NodeKind.IsUnknown) return false;
+            if (NamesRelation(ops[i].Kind) && ops[i].Relation.IsUnknown) return false;
+        }
+
+        for (int i = 0; i < count; i++)
+        {
+            NodeId recorded = ops[i].Node;
+            OpApply.Apply(ref src, ref ops[i]);
+            if (ops[i].Kind == OpKind.Insert && recorded.IsSome && ops[i].Node != recorded)
+            {
+                throw new FormatCorruptException(
+                    "a journal entry inserted " + ops[i].Node + " where the journal says " + recorded +
+                    " — the source it was recorded against gave out other ids");
+            }
+
+            if (ops[i].Node.IsSome) touched.Add(ops[i].Node.Index);
+            if (ops[i].Parent.IsSome) touched.Add(ops[i].Parent.Index);
+            if (ops[i].OldParent.IsSome) touched.Add(ops[i].OldParent.Index);
         }
 
         return true;
