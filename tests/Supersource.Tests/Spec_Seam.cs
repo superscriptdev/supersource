@@ -252,15 +252,14 @@ public class Spec_Seam : IDisposable
         Assert.True(session.Wait(10000));
         listener.Stop();
 
-        // The ask: the token, the source's path, who reads it, and the branch it works in, an
-        // agent's own by default (Quire docs/live-project.md, decision 2).
+        // The ask: the token, the source's path and who reads it, with no branch, since an agent
+        // works live unless it names one, as everyone does (Quire docs/live-project.md, decision 2).
         Assert.Equal(37, ask[4]);
         int at = 5;
         Assert.Equal(token, Field(ask, ref at));
         Assert.Equal("a.ss", Encoding.UTF8.GetString(Field(ask, ref at)));
         Assert.Equal("Agent A", Encoding.UTF8.GetString(Field(ask, ref at)));
         Assert.Equal((long)SeamWriter.Agent, Long(ask, ref at));
-        Assert.Equal("Agent A", Encoding.UTF8.GetString(Field(ask, ref at)));
         Assert.Equal(ask.Length, at);
     }
 

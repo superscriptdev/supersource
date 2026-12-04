@@ -59,7 +59,7 @@ public static class Program
 
         // A verb that reads or writes a source a live project holds works in the branch
         // `--branch` names, or in the live state for `--branch live` (Quire docs/live-project.md,
-        // phase 6); without it, an agent works in a branch of its own and anyone else live.
+        // phase 6); without it, everyone works live, agents too (decision 2).
         string branch = null;
         int at = Array.IndexOf(args, "--branch");
         if (at > 0 && at + 1 < args.Length && args[0] != "branch")

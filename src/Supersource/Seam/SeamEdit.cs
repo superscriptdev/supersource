@@ -369,14 +369,14 @@ public sealed class SeamEdit : IDisposable
     /// <summary>
     /// The branch a reader works in, or null for the live state (Quire docs/live-project.md,
     /// decision 2): the one a scope or the variable names, the empty string or `live` naming the
-    /// live state; else an agent works in a branch of its own, named for it, and a person or a
-    /// tool works live.
+    /// live state. Everyone else works live, people, tools and agents alike, so an agent's write
+    /// shows in the editors open on its part as it lands.
     /// </summary>
     public static string BranchOf((string Name, SeamWriter Kind) reader)
     {
         string named = Branching.Value ?? Environment.GetEnvironmentVariable(BranchVariable);
         if (named != null) return named.Length == 0 || named == "live" ? null : named;
-        return reader.Kind == SeamWriter.Agent ? reader.Name : null;
+        return null;
     }
 
     /// <summary>The branch the reader of this process works in, as <see cref="BranchOf"/> says.</summary>
