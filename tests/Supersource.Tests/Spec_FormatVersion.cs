@@ -66,6 +66,8 @@ public class Spec_FormatVersion
     [InlineData("hostile-v2.ss")]
     [InlineData("vec-v4.ss")]
     [InlineData("externs-v4.ss")]
+    [InlineData("program-v5.ss")]
+    [InlineData("reduce-v5.ss")]
     public void Rewriting_an_older_file_keeps_its_graph(string name)
     {
         SourceFile before = SourceRead.FromBytes(Legacy(name));
@@ -219,6 +221,8 @@ public class Spec_FormatVersion
     [InlineData("hostile-v2.ss")]
     [InlineData("vec-v4.ss")]
     [InlineData("externs-v4.ss")]
+    [InlineData("program-v5.ss")]
+    [InlineData("reduce-v5.ss")]
     public void Converting_twice_changes_nothing_the_second_time(string name)
     {
         byte[] once = Current(name);
