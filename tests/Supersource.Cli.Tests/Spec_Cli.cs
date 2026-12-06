@@ -434,6 +434,41 @@ public class Spec_Cli : IDisposable
         Assert.StartsWith("usage: deps ", deps.Error);
     }
 
+    [Fact]
+    public void Fingerprint_answers_the_root_a_node_and_each_child()
+    {
+        var root = Run("fingerprint", path);
+        Assert.Equal(0, root.Code);
+        Assert.Matches("^n0 [0-9a-f]{64}\r?\n$", root.Output);
+
+        var node = Run("fingerprint", path, "n1");
+        Assert.Equal(0, node.Code);
+        Assert.Matches("^n1 [0-9a-f]{64}\r?\n$", node.Output);
+        Assert.NotEqual(root.Output.Substring(3), node.Output.Substring(3));
+
+        // The root's line, then each child's indented: the child's line is its own fingerprint.
+        var children = Run("fingerprint", path, "--children");
+        Assert.Equal(0, children.Code);
+        string[] lines = children.Output.TrimEnd().Split('\n');
+        Assert.Equal(2, lines.Length);
+        Assert.Equal(root.Output.TrimEnd(), lines[0].TrimEnd());
+        Assert.Equal("  " + node.Output.TrimEnd(), lines[1].TrimEnd());
+
+        Assert.Equal(original, File.ReadAllBytes(path));
+    }
+
+    [Fact]
+    public void Fingerprint_of_a_node_not_in_the_state_fails_with_exit_3()
+    {
+        var missing = Run("fingerprint", path, "n99");
+        Assert.Equal(3, missing.Code);
+        Assert.Contains("no live node n99", missing.Error);
+
+        var usage = Run("fingerprint", path, "n1", "n2");
+        Assert.Equal(1, usage.Code);
+        Assert.StartsWith("usage: fingerprint ", usage.Error);
+    }
+
     (int Code, string Output, string Error) Put(string text) => Run("put", path, "--text", text);
 
     static (int Code, string Output, string Error) Run(params string[] args)

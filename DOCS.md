@@ -312,6 +312,30 @@ Payloads are compared by their declared format. `PayloadDiff` trims the common p
 and describes what is left as a splice: text aligns to code points, elements to whole elements,
 so a small change is a small operation. Whole-payload replacement is the fallback.
 
+### Fingerprint
+
+`TreeFingerprint.Of` answers a SHA-256 of a node and everything under it. Two states of a source
+give a node the same fingerprint exactly when its tree reads the same in both, so history, version
+control and a log learn in one comparison whether a function, a paragraph or a layer changed,
+without knowing what it is. The tool reads a source and writes nothing into it, so the format
+keeps no view of history.
+
+Each node of the tree is hashed in order, parent before children and children in their order:
+
+* the kind's identity, its library and its number there. Renaming a kind or a relation within its
+  library changes only its label, so it changes no fingerprint, as renaming a function changes no
+  caller
+* the payload's length and its bytes as stored, read in windows, so two payloads that mean the same
+  but are stored differently count as a change
+* each reference in order: its relation's identity, whether its target is inside the tree, the
+  target's place in the tree when inside and its id when outside, and the reference's own data
+* the number of children, which closes the node
+
+The ids of the tree's own nodes and the tree's place in its parent stay out. A part written again
+as the same text, whose inner nodes have new ids, keeps its fingerprint, and so does a part moved
+to another parent. A node that is not live in the state has none. `TreeFingerprint.OfChildren`
+answers each direct child's, which is one pass over the source for its root.
+
 ### Merge
 
 `Merge.Between` reconciles a common state with "ours" and "theirs", by node and by facet: payload,
@@ -702,6 +726,7 @@ dotnet run --project src/Supersource.Cli -c Release -- <verb> <file> [args]
 | `roundtrip` | read, write back, compare the bytes |
 | `upgrade` | rewrite in the current major |
 | `diff <before> <after>` | the operations turning one state into the other |
+| `fingerprint [n] [--children]` | the tree's SHA-256, the root's or node n's, and each direct child's on a line of its own |
 | `merge <base> <ours> <theirs> <out>` | write a three-way merge and print its decisions |
 | `deps [libs...]` | external references, and whether they resolve against the given libraries |
 | `new <file> --root <kind>` | create a source with an identity and a root |
@@ -713,7 +738,7 @@ node and its immediate children's ids, not their descendants.
 Exit 0 means the command completed, not that it found nothing: `missing` and `deps` succeed while
 reporting unresolved references, and `rules` succeeds with findings that do not block. Exit 1 is a
 usage error, exit 2 an unreadable or corrupt input, exit 3 a failed check, a refused operation or a
-contested merge, and exit 4 a fault in the tool itself, which it names with the place it was thrown
+contested merge (for `fingerprint`, a node not live in the state), and exit 4 a fault in the tool itself, which it names with the place it was thrown
 from on stderr. A fault ends the command and leaves the process running, as a test host or an MCP
 server runs many commands in one. `roundtrip` makes and removes a `<file>.roundtrip` sibling and `upgrade` a
 `<file>.migrating` one.

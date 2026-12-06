@@ -325,6 +325,12 @@ public static class Mcp
             McpTool.Read("source.diff", "What changed between two states of one source.",
                 new[] { "diff" }, McpParam.At("before", "path to the earlier state"),
                 McpParam.At("after", "path to the later state")),
+            McpTool.Read("source.fingerprint",
+                "A tree's SHA-256: the root's, or the tree under one node. Two states give the same "
+                + "fingerprint exactly when the tree reads the same in both, so two states compare "
+                + "without reading either. A renamed kind keeps it.",
+                new[] { "fingerprint" }, file, McpParam.At("node", "the tree's root, as `n12`", false),
+                McpParam.Switch("children", "also each direct child's fingerprint, a line each")),
             McpTool.Read("source.deps", "External references, and whether they resolve against the libraries given.",
                 new[] { "deps" }, file,
                 McpParam.Rest("libs", "paths to the sources to resolve against, separated by spaces")),

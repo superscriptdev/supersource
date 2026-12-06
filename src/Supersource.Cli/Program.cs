@@ -25,7 +25,7 @@ public static class Program
     public static readonly string[] VerbNames =
     {
         "roundtrip", "cat", "stat", "validate", "rules", "missing", "refs",
-        "sections", "upgrade", "diff", "merge", "kinds", "verify",
+        "sections", "upgrade", "diff", "fingerprint", "merge", "kinds", "verify",
         "find", "node", "deps", "put", "new",
     };
 
@@ -134,6 +134,7 @@ public static class Program
             case "sections":  code = Sections(Arg(args, 1)); return true;
             case "upgrade":   code = Upgrade(args); return true;
             case "diff":      code = Diff(Arg(args, 1), Arg(args, 2)); return true;
+            case "fingerprint": code = Fingerprint(args); return true;
             case "merge":     code = MergeFiles(args); return true;
             case "kinds":     code = Kinds(Arg(args, 1)); return true;
             case "verify":    code = Verify(Arg(args, 1)); return true;
@@ -176,6 +177,7 @@ public static class Program
         w.WriteLine("  roundtrip <file>                     compare a temporary rewrite; needs write access");
         w.WriteLine("  upgrade <file>                       rewrite in place using the current format");
         w.WriteLine("  diff <before> <after>                compare two states of one source");
+        w.WriteLine("  fingerprint <file> [n] [--children]  a tree's SHA-256, of the root or of node n, the same in two states exactly when the tree reads the same; --children: also each direct child's");
         w.WriteLine("  merge <base> <ours> <theirs> <out>    write a three-way merge and print its decisions");
         w.WriteLine("  deps <file> [libs...]                inspect and resolve external references");
     }
@@ -375,6 +377,51 @@ public static class Program
     /// Compares states of the same source by node ID, after remapping the before state's kind and
     /// relation handles into the after state's table by qualified name.
     /// </summary>
+    /// <summary>
+    /// `fingerprint`: the SHA-256 of a tree, the root's or a node's, and with `--children` each
+    /// direct child's on a line of its own. Exit 3 when the node is not live in this state.
+    /// </summary>
+    static int Fingerprint(string[] args)
+    {
+        string path = null, node = null;
+        bool children = false, extra = false;
+        for (int i = 1; i < args.Length; i++)
+        {
+            if (args[i] == "--children") children = true;
+            else if (path == null) path = args[i];
+            else if (node == null) node = args[i];
+            else extra = true;
+        }
+        if (path == null || extra)
+        {
+            Console.Error.WriteLine("usage: fingerprint <file> [n] [--children]");
+            return 1;
+        }
+
+        SourceFile file = SourceRead.FromFile(path);
+        try
+        {
+            NodeId id = node == null ? file.Src.Root : ParseNode(node);
+            byte[] print = TreeFingerprint.Of(in file.Src, in file.Table, id);
+            if (print == null)
+            {
+                Console.Error.WriteLine("no live node " + (node ?? "at the root") + " in this state");
+                return 3;
+            }
+            Console.WriteLine(id + " " + Convert.ToHexStringLower(print));
+            if (children)
+            {
+                foreach (var (child, childPrint) in TreeFingerprint.OfChildren(in file.Src, in file.Table, id))
+                    Console.WriteLine("  " + child + " " + Convert.ToHexStringLower(childPrint));
+            }
+            return 0;
+        }
+        finally
+        {
+            SourceFile.Close(ref file);
+        }
+    }
+
     static int Diff(string beforePath, string afterPath)
     {
         if (afterPath == null)
