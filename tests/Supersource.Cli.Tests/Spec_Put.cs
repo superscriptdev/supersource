@@ -27,10 +27,13 @@ public class Spec_Put : IDisposable
         path = Path.Combine(directory, "tables.ss");
 
         var file = SourceFile.Create();
+        SourceBuild.MintIdentity(ref file.Src);
         var library = new SourceId(41, 43);
         RelationId rowOf = KindTable.InternRelation(ref file.Table, new QualifiedName(library, "row-of"));
         KindTable.DefineRelation(ref file.Table, rowOf, PayloadFormat.One(PayloadScalar.U32));
-        RelationId about = KindTable.InternRelation(ref file.Table, new QualifiedName(library, "about"));
+        // No link uses `about` yet, so the source declares it itself, which keeps it named in the
+        // file for a put to use: a file names the relations its links use and its own.
+        RelationId about = KindTable.InternRelation(ref file.Table, new QualifiedName(file.Src.Identity, "about"));
         KindTable.DefineRelation(ref file.Table, about, PayloadFormat.None);
 
         KindId doc = Kind(ref file, library, "doc", PayloadFormat.Text);
@@ -43,7 +46,6 @@ public class Spec_Put : IDisposable
         KindId note = Kind(ref file, library, "note", PayloadFormat.Text, rowOf, about);
         KindId blob = Kind(ref file, library, "blob", PayloadFormat.Opaque);
 
-        SourceBuild.MintIdentity(ref file.Src);
         NodeId root = SourceBuild.AddRoot(ref file.Src, doc);
         NodeId rows = SourceBuild.AddChild(ref file.Src, root, table);
         SourceBuild.SetPayload(ref file.Src, rows, Table((1, 1.5, true), (2, -2.25, false)));

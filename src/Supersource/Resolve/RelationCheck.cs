@@ -4,11 +4,8 @@ using Supersource.Kinds;
 namespace Supersource.Resolve;
 public enum FindingKind
 {
-    /// <summary>Relation absent from both the owner kind’s schema and caller-permitted extensions.</summary>
-    UndeclaredRelation,
-
     /// <summary>Node kind has no defined schema.</summary>
-    UnresolvedKind,
+    UnresolvedKind = 1,
 
     /// <summary>Bound target is not live.</summary>
     DanglingReference,
@@ -29,16 +26,17 @@ public struct Finding
 }
 
 /// <summary>
-/// Reports kinds with no schema, undeclared relations, and unbound and dangling references without
-/// rejecting or modifying the source. Callers can explicitly permit additional relations.
+/// Reports kinds with no schema, and unbound and dangling references, without rejecting or
+/// modifying the source. A link of any relation may leave a piece of any kind: a kind lists no
+/// relations (Quire docs/proposals/101, decision 5), and what a family's pieces may link to is a
+/// check in the family's own code.
 /// </summary>
 public static class RelationCheck
 {
     public static int Check(
         in Source src,
         in KindTable table,
-        ref Finding[] into,
-        ReadOnlySpan<RelationId> permittedRelations = default)
+        ref Finding[] into)
     {
         if (into == null)
         {
@@ -62,24 +60,13 @@ public static class RelationCheck
                 QualifiedName name = KindTable.NameOf(in table, kind);
                 Add(ref into, ref count, FindingKind.UnresolvedKind, id, -1,
                     "no embedded schema for " + (name.IsNone ? "an unnamed kind" : name.ToString()));
-                // Without a schema, there is no declared relation list to check.
+                // A piece no schema describes reports that alone.
                 continue;
             }
 
-            ReadOnlySpan<RelationId> declared = KindTable.UsedRelations(in table, kind);
             ReadOnlySpan<Ref> refs = SourceWalk.References(in src, id);
-
             for (int r = 0; r < refs.Length; r++)
             {
-                if (!Declares(declared, refs[r].Relation)
-                    && !Declares(permittedRelations, refs[r].Relation))
-                {
-                    QualifiedName relation = KindTable.RelationNameOf(in table, refs[r].Relation);
-                    Add(ref into, ref count, FindingKind.UndeclaredRelation, id, r,
-                        "uses relation " + (relation.IsNone ? "<unknown>" : relation.Name) +
-                        ", which its kind's schema does not declare");
-                }
-
                 RefState state = SourceWalk.StateOf(in src, in refs[r]);
                 if (state == RefState.Unbound)
                 {
@@ -97,18 +84,6 @@ public static class RelationCheck
         }
 
         return count;
-    }
-
-    static bool Declares(ReadOnlySpan<RelationId> declared, RelationId relation)
-    {
-        for (int i = 0; i < declared.Length; i++)
-        {
-            if (declared[i] == relation)
-            {
-                return true;
-            }
-        }
-        return false;
     }
 
     static string Text(ReadOnlySpan<byte> bytes)

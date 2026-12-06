@@ -17,12 +17,14 @@ public static class SourceWrite
     public static readonly byte[] Magic = new byte[] { 0x53, 0x53, 0x53, 0x52, 0x43, 0x0D, 0x0A, 0x1A };
 
     /// <summary>
-    /// Current major format version. Version 5 keeps the format's own metadata in sections — the
-    /// schemas are a section rather than nodes in the graph — and writes each thing once: live
-    /// nodes only, no stored parent or flags, no payload length a schema already fixes, and the
-    /// next id in the identity section. Readers also support the earlier major versions.
+    /// Current major format version. Version 6 names each kind and relation by its identity, with
+    /// its name as a label beside it, and its schemas list no relations (Quire docs/proposals/101).
+    /// Version 5 kept the format's own metadata in sections — the schemas are a section rather than
+    /// nodes in the graph — and wrote each thing once: live nodes only, no stored parent or flags, no
+    /// payload length a schema already fixes, and the next id in the identity section. Readers also
+    /// support the earlier major versions.
     /// </summary>
-    public const ushort FormatMajor = 5;
+    public const ushort FormatMajor = 6;
     /// <summary>Current minor format version. Compatible additions use new length-framed sections.</summary>
     public const ushort FormatMinor = 0;
 
@@ -343,7 +345,7 @@ public static class SourceWrite
                     w.Bytes(WriteRelationNames(in file, relationOrder));
                     break;
                 case SectionId.Schemas:
-                    w.Bytes(SchemaSection.Write(in file.Table, kindOrder, relationOrder, relationSlot));
+                    w.Bytes(SchemaSection.Write(in file.Table, kindOrder, relationOrder));
                     break;
                 case SectionId.Nodes:
                     WriteNodes(ref w, in file, kindSlot, relationSlot);
@@ -440,7 +442,7 @@ public static class SourceWrite
         {
             names[i] = KindTable.NameOf(in file.Table, new KindId(order[i]));
         }
-        return WriteNames(names);
+        return WriteNames(names, FormatMajor);
     }
 
     static byte[] WriteRelationNames(in SourceFile file, int[] order)
@@ -450,14 +452,22 @@ public static class SourceWrite
         {
             names[i] = KindTable.RelationNameOf(in file.Table, new RelationId(order[i]));
         }
-        return WriteNames(names);
+        return WriteNames(names, FormatMajor);
     }
 
     /// <summary>
     /// Encodes each library ID once, then names referencing library slots. Library slots follow
-    /// first-use order.
+    /// first-use order. Major 6 gives each name its identity's number within its library, 0 for an
+    /// identity made from the label it carries, and then its label; major 5 gives the label alone,
+    /// which reads as the identity made from it.
+    ///
+    /// <code>
+    /// uvar libraryCount · (u64 hi · u64 lo)*
+    /// uvar nameCount
+    ///   uvar librarySlot · [major 6: uvar number] · uvar labelLength · label (utf8)
+    /// </code>
     /// </summary>
-    internal static byte[] WriteNames(QualifiedName[] names)
+    internal static byte[] WriteNames(QualifiedName[] names, ushort major)
     {
         SourceId[] libraries = new SourceId[names.Length];
         int[] libraryOf = new int[names.Length];
@@ -496,6 +506,10 @@ public static class SourceWrite
         for (int i = 0; i < names.Length; i++)
         {
             w.UVar((ulong)libraryOf[i]);
+            if (major >= 6)
+            {
+                w.UVar(names[i].IsMadeFromLabel || names[i].Name == null ? 0UL : names[i].Local);
+            }
 
             byte[] text = System.Text.Encoding.UTF8.GetBytes(names[i].Name ?? string.Empty);
             w.UVar((ulong)text.Length);
@@ -645,9 +659,8 @@ public static class SourceWrite
 
     /// <summary>
     /// The kinds and relations a file names, in first-use order: what its live nodes and their
-    /// references use, what this source declares itself — a kind library's kinds, with no node
-    /// needed to carry them — and the relations those kinds' schemas list. Produces handle-to-slot
-    /// maps.
+    /// references use, and what this source declares itself — a kind library's kinds and relations,
+    /// with no node needed to carry them. Produces handle-to-slot maps.
     /// </summary>
     static void CollectNames(
         in SourceFile file,
@@ -706,16 +719,6 @@ public static class SourceWrite
                 {
                     relationCount = Name(relationSlot, relations, relationCount, r);
                 }
-            }
-        }
-
-        // A schema names the relations its kind uses by slot, so they need slots too.
-        for (int k = 0; k < kindCount; k++)
-        {
-            ReadOnlySpan<RelationId> used = KindTable.UsedRelations(in file.Table, new KindId(kinds[k]));
-            for (int r = 0; r < used.Length; r++)
-            {
-                relationCount = Name(relationSlot, relations, relationCount, used[r].Value);
             }
         }
 

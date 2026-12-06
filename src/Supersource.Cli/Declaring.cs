@@ -72,8 +72,10 @@ public static class Declaring
                 }
 
                 seed = SourceRead.FromFile(kinds);
-                int brought = Seed(ref file.Table, in seed.Table);
-                Console.WriteLine("kinds      " + brought + " seeded from " + kinds);
+                var labels = new List<string>();
+                int brought = Seed(ref file.Table, in seed.Table, labels);
+                Console.WriteLine("kinds      " + brought + " seeded from " + kinds
+                    + (labels.Count > 0 ? ": " + string.Join(", ", labels) : ""));
             }
 
             file.Src.Identity = Identity(identity, label);
@@ -168,16 +170,20 @@ public static class Declaring
 
     /// <summary>
     /// Copy every named kind and relation that carries a schema out of one table and into
-    /// another, keeping its qualified name: a seeded kind stays the same kind, declared by the
-    /// same library.
+    /// another, keeping its identity and its label: a seeded kind stays the same kind, declared by
+    /// the same library, and is shown by the label the seed carries.
     ///
     /// Reads the seed's embedded schemas, which is what `SourceRead` populates a table from. A
     /// seed whose schemas are not embedded brings nothing.
     /// </summary>
     internal static int Seed(ref KindTable into, in KindTable from)
     {
-        var relations = new Dictionary<int, RelationId>();
+        return Seed(ref into, in from, null);
+    }
 
+    /// <summary>The same, adding the label of each kind it brings to <paramref name="labels"/>.</summary>
+    internal static int Seed(ref KindTable into, in KindTable from, List<string> labels)
+    {
         for (int i = 0; i < from.RelationCount; i++)
         {
             var was = new RelationId(i);
@@ -187,11 +193,9 @@ public static class Declaring
             RelationId now = KindTable.InternRelation(ref into, name);
             RelationSchema schema = KindTable.RelationSchemaOf(in from, was);
             KindTable.DefineRelation(ref into, now, schema.Payload);
-            relations[i] = now;
         }
 
         int brought = 0;
-        var uses = new List<RelationId>();
 
         for (int i = 0; i < from.KindCount; i++)
         {
@@ -199,19 +203,12 @@ public static class Declaring
             QualifiedName name = KindTable.NameOf(in from, was);
             if (name.IsNone || !KindTable.HasSchema(in from, was)) continue;
 
+            // A kind lists no relations (Quire docs/proposals/101, decision 5), so a list a
+            // major-5 seed carried stays with that file's hash and is not brought.
             KindSchema schema = KindTable.SchemaOf(in from, was);
-
-            uses.Clear();
-            for (int r = 0; r < schema.RelationCount; r++)
-            {
-                RelationId used = from.RelationArena[schema.RelationOffset + r];
-                if (relations.TryGetValue(used.Value, out RelationId now)) uses.Add(now);
-            }
-
             KindId kind = KindTable.Intern(ref into, name);
-            KindTable.DefineSchema(
-                ref into, kind, schema.Facts, schema.Payload,
-                uses.ToArray());
+            KindTable.DefineSchema(ref into, kind, schema.Facts, schema.Payload);
+            labels?.Add(name.Name);
             brought++;
         }
 
@@ -560,7 +557,10 @@ public static class Declaring
         return scalar;
     }
 
-    /// <summary>A kind the table already has under that name, or unknown when it has none.</summary>
+    /// <summary>
+    /// A kind the table already has by that label, written alone or after its library as
+    /// `library-id/label`, or unknown when it has none.
+    /// </summary>
     static KindId Seeded(in KindTable table, string requested)
     {
         for (int i = 0; i < table.KindCount; i++)
@@ -584,7 +584,8 @@ public static class Declaring
             if (candidate.Name != requested && candidate.ToString() != requested) continue;
             if (found >= 0)
             {
-                throw new ArgumentException("ambiguous kind; use library-id/name: " + requested);
+                throw new ArgumentException(
+                    "two kinds are labelled " + requested + "; name one as library-id/label");
             }
 
             found = i;
@@ -593,7 +594,7 @@ public static class Declaring
         if (found < 0 || !KindTable.HasSchema(in table, new KindId(found)))
         {
             throw new ArgumentException(
-                "no kind named " + requested + " carries a schema here; seed one with --kinds");
+                "no kind labelled " + requested + " carries a schema here; seed one with --kinds");
         }
 
         return new KindId(found);

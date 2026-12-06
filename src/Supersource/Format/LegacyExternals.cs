@@ -44,6 +44,12 @@ static class LegacyExternals
         }
 
         ExternalKinds.Ids ids = ExternalKinds.Install(ref file.Table);
+
+        // The schema major 5 gave an external reference listed the relation its link uses, and a
+        // converted file keeps the content hash it had then.
+        KindSchema reference = KindTable.SchemaOf(in file.Table, ids.ExternalRef);
+        KindTable.DefineSchema(ref file.Table, ids.ExternalRef, reference.Facts, reference.Payload, new[] { ids.Of });
+
         for (int i = 0; i < count; i++)
         {
             if (!Decode(SourceWalk.Payload(in file.Src, nodes[i]), out External old))

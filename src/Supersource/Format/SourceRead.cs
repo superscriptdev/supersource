@@ -320,7 +320,8 @@ public static class SourceRead
 
         if (schemasAt >= 0)
         {
-            SchemaSection.Read(Small(stream, schemasAt, schemasLength, "schemas"), ref file.Table, kinds, relations);
+            SchemaSection.Read(Small(stream, schemasAt, schemasLength, "schemas"), ref file.Table, kinds, relations,
+                listsRelations: major <= 5);
         }
 
         if (nodesAt >= 0)
@@ -700,7 +701,7 @@ public static class SourceRead
             libraries[i] = new SourceId(hi, lo);
         }
 
-        int count = r.UVarCount(2, "name table");
+        int count = r.UVarCount(major >= 6 ? 3 : 2, "name table");
         QualifiedName[] names = new QualifiedName[count];
         for (int i = 0; i < count; i++)
         {
@@ -712,12 +713,20 @@ public static class SourceRead
                     ", and the table holds " + libraryCount);
             }
 
+            // Major 6 states each identity's number, 0 for one made from its label. Older majors
+            // name a kind by its label alone, which is the identity made from it: the table finds
+            // the identity its library states for that name, and keeps the made one where it has
+            // no such library.
+            ulong local = major >= 6 ? r.UVar() : 0;
+
             int length = r.UVarCount(1, "name");
             string text = length == 0
                 ? string.Empty
                 : System.Text.Encoding.UTF8.GetString(r.Bytes(length));
 
-            names[i] = new QualifiedName(libraries[library], text);
+            names[i] = local == 0
+                ? new QualifiedName(libraries[library], text)
+                : new QualifiedName(libraries[library], local, text);
         }
         return names;
     }

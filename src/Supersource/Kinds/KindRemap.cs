@@ -2,8 +2,9 @@ using System;
 
 namespace Supersource.Kinds;
 /// <summary>
-/// Remaps kind and relation handles between tables by qualified name. Unnameable handles become
-/// Unknown. Use KindRename when changing the names themselves.
+/// Remaps kind and relation handles between tables by identity, as <see cref="KindTable.Intern"/>
+/// finds it: a name made from a label finds the kind its library states for it. Unnameable handles
+/// become Unknown. Use KindRename when changing the names themselves.
 /// </summary>
 public static class KindRemap
 {

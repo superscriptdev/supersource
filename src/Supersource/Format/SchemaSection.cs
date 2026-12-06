@@ -11,7 +11,7 @@ namespace Supersource.Format;
 ///
 /// <code>
 /// uvar kindCount
-///   uvar kindSlot · u16 facts · format · uvar relationCount · uvar relationSlot*
+///   uvar kindSlot · u16 facts · format
 /// uvar relationCount
 ///   uvar relationSlot · format
 ///
@@ -22,10 +22,19 @@ namespace Supersource.Format;
 /// element  uvar size · uvar fieldCount · fields
 /// field    uvar nameLength · name (utf8) · u8 scalar · uvar offset · uvar repeat
 /// </code>
+///
+/// Format major 5 and older followed each kind's format with the relations its kind listed, as
+/// `uvar relationCount · uvar relationSlot*`. A kind lists none since major 6 (Quire
+/// docs/proposals/101, decision 5). The live-project wire still lays a schema out as major 5 did,
+/// with an empty list, since a live project reads it so.
 /// </summary>
 static class SchemaSection
 {
-    public static byte[] Write(in KindTable table, int[] kindOrder, int[] relationOrder, int[] relationSlot, int kindBase = 0, int relationBase = 0)
+    /// <param name="listsRelations">
+    /// Lay each kind's schema out as major 5 did, with the relations it lists: an empty list,
+    /// since a kind lists none.
+    /// </param>
+    public static byte[] Write(in KindTable table, int[] kindOrder, int[] relationOrder, int kindBase = 0, int relationBase = 0, bool listsRelations = false)
     {
         ByteWriter w = ByteWriter.Create(256);
 
@@ -51,12 +60,9 @@ static class SchemaSection
             w.UVar((ulong)(slot + kindBase));
             w.U16((ushort)schema.Facts);
             WriteFormat(ref w, in schema.Payload);
-
-            ReadOnlySpan<RelationId> used = KindTable.UsedRelations(in table, kind);
-            w.UVar((ulong)used.Length);
-            for (int r = 0; r < used.Length; r++)
+            if (listsRelations)
             {
-                w.UVar((ulong)relationSlot[used[r].Value]);
+                w.UVar(0);
             }
         }
 
@@ -85,21 +91,28 @@ static class SchemaSection
         return w.ToArray();
     }
 
-    /// <summary>Defines every schema the section carries in the table, through the file's slots.</summary>
-    public static void Read(ByteReader r, ref KindTable table, KindId[] kinds, RelationId[] relations)
+    /// <summary>
+    /// Defines every schema the section carries in the table, through the file's slots. A schema
+    /// laid out as major 5 did keeps the relations it lists, for its file's content hash.
+    /// </summary>
+    public static void Read(ByteReader r, ref KindTable table, KindId[] kinds, RelationId[] relations, bool listsRelations)
     {
-        int kindCount = r.UVarCount(5, "kind schemas");
+        int kindCount = r.UVarCount(listsRelations ? 5 : 4, "kind schemas");
         for (int i = 0; i < kindCount; i++)
         {
             int slot = r.UVarInt();
             StructuralFact facts = (StructuralFact)(r.U16() & ~RetiredFacts);
             PayloadFormat format = ReadFormat(ref r);
 
-            int usedCount = r.UVarCount(1, "relations a kind uses");
-            RelationId[] used = new RelationId[usedCount];
-            for (int u = 0; u < usedCount; u++)
+            RelationId[] used = Array.Empty<RelationId>();
+            if (listsRelations)
             {
-                used[u] = Slot(relations, r.UVarInt(), "relation");
+                int usedCount = r.UVarCount(1, "relations a kind uses");
+                used = new RelationId[usedCount];
+                for (int u = 0; u < usedCount; u++)
+                {
+                    used[u] = Slot(relations, r.UVarInt(), "relation");
+                }
             }
 
             KindTable.DefineSchema(ref table, Slot(kinds, slot, "kind"), facts, format, used);

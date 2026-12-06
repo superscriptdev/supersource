@@ -22,12 +22,17 @@ namespace Supersource.Format;
 ///   children (uvar count, uvar ids)
 ///   references (uvar count; per edge: relation name, svar target or -1, uvar length, data)
 /// every kind a live node has, ordered by name: name · u8 has a schema (1 or 0), and when it has:
-///   facts (u16) · format · uvar count · the relation names it uses, ordered by name
+///   facts (u16) · format · uvar count · the relation names it lists, ordered by name
 /// every relation an edge has, ordered by name: name · format
 ///
-/// a name    library (16) · uvar length · utf8
+/// a name    library (16) · uvar length · utf8 label
 /// a format  as the schema section writes it
 /// </code>
+///
+/// A kind or relation is hashed as its library and label, its name, as it was before format
+/// major 6 gave each an identity beside its label, so a source that change left as it was keeps its
+/// hash. A kind lists relations only where a file of major 5 or older listed them (Quire
+/// docs/proposals/101, decision 5), and those keep that file's hash as it was.
 ///
 /// Names rather than handles, and sorted, so the hash does not depend on interning order.
 /// Unknown sections are not part of it: what this build cannot read is not part of what it can

@@ -370,15 +370,18 @@ public class Spec_Cli : IDisposable
     {
         string older = Path.Combine(directory, "older.ss");
         File.Copy(Path.Combine(Fixtures(), "ordinary-v2.ss"), older);
-        var was = SourceRead.FromBytes(File.ReadAllBytes(older));
+        string graph = Run("cat", older).Output;
 
         var result = Run("upgrade", older);
         Assert.True(result.Code == 0, result.Error);
 
         byte[] bytes = File.ReadAllBytes(older);
         Assert.Equal(SourceWrite.FormatMajor, BitConverter.ToUInt16(bytes, SourceWrite.Magic.Length));
-        var now = SourceRead.FromBytes(bytes);
-        Assert.Equal(SourceHash.Of(in was), SourceHash.Of(in now));
+
+        // The same graph. Its content hash is not the one the older file had: that one covers the
+        // relations its schemas listed, which a schema lists no more (Quire docs/proposals/101,
+        // decision 5).
+        Assert.Equal(graph, Run("cat", older).Output);
         Assert.Equal(0, Run("verify", older).Code);
         Assert.Contains("already current", Run("upgrade", older).Output);
     }

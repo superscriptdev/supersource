@@ -459,7 +459,11 @@ public struct KindSchema
     public StructuralFact Facts;
     public PayloadFormat Payload;
 
-    /// <summary>Run into KindTable.RelationArena: the reference relations nodes of this kind use.</summary>
+    /// <summary>
+    /// Run into KindTable.RelationArena: the relations a schema read from a file of format major 5
+    /// or older listed for the kind. A kind lists no relations since major 6 (Quire
+    /// docs/proposals/101, decision 5); the list is kept so such a file's content hash stays as it was.
+    /// </summary>
     public int RelationOffset;
     public int RelationCount;
 

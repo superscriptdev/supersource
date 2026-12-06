@@ -2,13 +2,23 @@ using System;
 
 namespace Supersource.Kinds;
 /// <summary>
-/// Interns qualified kind and relation names into local handles. Handles are meaningful only within
-/// this table. An interned kind may have no defined schema.
+/// Interns kinds and relations, each known by its identity (<see cref="QualifiedName"/>), into local
+/// handles. Handles are meaningful only within this table. An interned kind may have no defined
+/// schema.
+///
+/// Each identity carries the label it is shown by, and the table finds a kind by its identity and,
+/// for an identity made from a name, by its library and label: such a name stands for the kind its
+/// library calls by that name, so it finds the kind of that label whatever its identity, and a kind
+/// interned by a made name takes the identity its library states once the table interns that. A
+/// file of format major 5 names its kinds so, and C# that names a kind by its library and text does.
+/// Two kinds may share a label; a made name then finds the first interned.
 /// </summary>
 public struct KindTable
 {
     /// <summary>Indexed by KindId.Value.</summary>
     public KindSchema[] Schemas;
+
+    /// <summary>Each kind's identity, with the label it is shown by.</summary>
     public QualifiedName[] KindNames;
     public bool[] SchemaDefined;
     public int KindCount;
@@ -21,7 +31,7 @@ public struct KindTable
 
     public int RelationCount;
 
-    /// <summary>Backing store for each schema's used-relations run.</summary>
+    /// <summary>Backing store for the relations a schema read from a major-5 file listed.</summary>
     public RelationId[] RelationArena;
     public int RelationArenaUsed;
 
@@ -32,8 +42,11 @@ public struct KindTable
     /// </summary>
     public int Revision;
 
+    // By identity, and by library and label.
     int[] kindBuckets;
     int[] relationBuckets;
+    int[] kindLabels;
+    int[] relationLabels;
 
     public static KindTable Create(int capacity = 64)
     {
@@ -54,6 +67,8 @@ public struct KindTable
         t.RelationArenaUsed = 0;
         t.kindBuckets = new int[NextPowerOfTwo(capacity * 2)];
         t.relationBuckets = new int[NextPowerOfTwo(capacity * 2)];
+        t.kindLabels = new int[NextPowerOfTwo(capacity * 2)];
+        t.relationLabels = new int[NextPowerOfTwo(capacity * 2)];
         return t;
     }
 
@@ -79,16 +94,29 @@ public struct KindTable
         into.Revision = t.Revision;
         into.kindBuckets = t.kindBuckets == null ? null : (int[])t.kindBuckets.Clone();
         into.relationBuckets = t.relationBuckets == null ? null : (int[])t.relationBuckets.Clone();
+        into.kindLabels = t.kindLabels == null ? null : (int[])t.kindLabels.Clone();
+        into.relationLabels = t.relationLabels == null ? null : (int[])t.relationLabels.Clone();
         return into;
     }
 
-    /// <summary>Interns a name, allocating a handle if needed. Does not define a schema.</summary>
+    /// <summary>
+    /// The handle of a kind, allocating one if the table has none. Does not define a schema. A name
+    /// made from its label finds the kind of that label in its library; a stated identity takes the
+    /// place of a made name of its label, keeping its handle.
+    /// </summary>
     public static KindId Intern(ref KindTable t, QualifiedName name)
     {
-        int bucket = FindBucket(t.kindBuckets, t.KindNames, name);
-        if (t.kindBuckets[bucket] != 0)
+        int found = Find(t.kindBuckets, t.kindLabels, t.KindNames, name, out bool made);
+        if (found >= 0)
         {
-            return new KindId(t.kindBuckets[bucket] - 1);
+            if (made && !name.IsMadeFromLabel)
+            {
+                // The library states the identity a made name stood for.
+                t.KindNames[found] = name.Labelled(t.KindNames[found].Name);
+                Rehash(ref t.kindBuckets, t.KindNames, t.KindCount);
+                t.Revision++;
+            }
+            return new KindId(found);
         }
 
         EnsureKindCapacity(ref t, t.KindCount + 1);
@@ -100,27 +128,21 @@ public struct KindTable
         t.Schemas[index] = default;
         t.Schemas[index].Kind = new KindId(index);
         t.Revision++;
-
-        if ((t.KindCount + 1) * 2 > t.kindBuckets.Length)
-        {
-            Rehash(ref t.kindBuckets, t.KindNames, t.KindCount);
-        }
-        else
-        {
-            t.kindBuckets[FindBucket(t.kindBuckets, t.KindNames, name)] = index + 1;
-        }
-
+        Index(ref t.kindBuckets, ref t.kindLabels, t.KindNames, t.KindCount, index);
         return new KindId(index);
     }
 
-    /// <summary>Handle for this name if it has one, KindId.Unknown otherwise. Never allocates.</summary>
+    /// <summary>
+    /// Handle for this identity if the table has one, found as <see cref="Intern"/> finds it,
+    /// KindId.Unknown otherwise. Never allocates.
+    /// </summary>
     public static KindId Lookup(in KindTable t, QualifiedName name)
     {
-        int bucket = FindBucket(t.kindBuckets, t.KindNames, name);
-        int slot = t.kindBuckets[bucket];
-        return slot == 0 ? KindId.Unknown : new KindId(slot - 1);
+        int found = Find(t.kindBuckets, t.kindLabels, t.KindNames, name, out _);
+        return found < 0 ? KindId.Unknown : new KindId(found);
     }
 
+    /// <summary>The kind's identity, with the label it is shown by.</summary>
     public static QualifiedName NameOf(in KindTable t, KindId kind)
     {
         if (kind.Value < 0 || kind.Value >= t.KindCount)
@@ -149,38 +171,49 @@ public struct KindTable
         return t.Schemas[kind.Value];
     }
 
-    /// <summary>Defines a kind's facts, payload format and the relations its nodes use.</summary>
-    public static void DefineSchema(
-        ref KindTable t,
-        KindId kind,
-        StructuralFact facts,
-        PayloadFormat payload,
-        ReadOnlySpan<RelationId> usesRelations)
+    /// <summary>Defines a kind's facts and payload format.</summary>
+    public static void DefineSchema(ref KindTable t, KindId kind, StructuralFact facts, PayloadFormat payload)
     {
         if (kind.Value < 0 || kind.Value >= t.KindCount)
         {
             throw new ArgumentOutOfRangeException(nameof(kind));
         }
 
-        int offset = 0;
-        if (usesRelations.Length > 0)
-        {
-            EnsureRelationArenaCapacity(ref t, t.RelationArenaUsed + usesRelations.Length);
-            offset = t.RelationArenaUsed;
-            for (int i = 0; i < usesRelations.Length; i++)
-            {
-                t.RelationArena[offset + i] = usesRelations[i];
-            }
-            t.RelationArenaUsed += usesRelations.Length;
-        }
-
         t.Schemas[kind.Value].Kind = kind;
         t.Schemas[kind.Value].Facts = facts;
         t.Schemas[kind.Value].Payload = payload;
-        t.Schemas[kind.Value].RelationOffset = offset;
-        t.Schemas[kind.Value].RelationCount = usesRelations.Length;
         t.SchemaDefined[kind.Value] = true;
         t.Revision++;
+    }
+
+    /// <summary>
+    /// Defines a kind's facts and payload format, keeping <paramref name="listed"/> as the relations
+    /// its schema lists when there are any. A kind lists no relations since format major 6 (Quire
+    /// docs/proposals/101, decision 5): what a major-5 file listed is kept for its content hash, and
+    /// a copy of such a schema passes it on. An empty list leaves what the kind listed as it was.
+    /// </summary>
+    public static void DefineSchema(
+        ref KindTable t,
+        KindId kind,
+        StructuralFact facts,
+        PayloadFormat payload,
+        ReadOnlySpan<RelationId> listed)
+    {
+        DefineSchema(ref t, kind, facts, payload);
+        if (listed.Length == 0)
+        {
+            return;
+        }
+
+        EnsureRelationArenaCapacity(ref t, t.RelationArenaUsed + listed.Length);
+        int offset = t.RelationArenaUsed;
+        for (int i = 0; i < listed.Length; i++)
+        {
+            t.RelationArena[offset + i] = listed[i];
+        }
+        t.RelationArenaUsed += listed.Length;
+        t.Schemas[kind.Value].RelationOffset = offset;
+        t.Schemas[kind.Value].RelationCount = listed.Length;
     }
 
     /// <summary>
@@ -208,7 +241,10 @@ public struct KindTable
         return t.RelationSchemas[relation.Value];
     }
 
-    /// <summary>Returns the relation handles declared by the kind’s schema.</summary>
+    /// <summary>
+    /// The relations a schema read from a file of format major 5 or older listed for the kind, kept
+    /// for that file's content hash. A kind lists none since major 6.
+    /// </summary>
     public static ReadOnlySpan<RelationId> UsedRelations(in KindTable t, KindId kind)
     {
         if (kind.Value < 0 || kind.Value >= t.KindCount)
@@ -222,8 +258,11 @@ public struct KindTable
     }
 
     /// <summary>
-    /// Renames a handle in place, or reports the existing handle under the new name. In the latter
-    /// case, KindRename must remap affected nodes. Retired slots retain their old names.
+    /// Renames a kind. Within its library a rename changes the label and keeps the kind, its
+    /// identity and its handle, even where another kind has that label. Into another library it
+    /// takes the identity <paramref name="to"/> names, or reports the kind that already has it as
+    /// the survivor, whose handle KindRename then moves the nodes onto. Retired slots keep their
+    /// old names. False when the table has no kind <paramref name="from"/> names.
     /// </summary>
     public static bool Rename(
         ref KindTable t,
@@ -233,35 +272,14 @@ public struct KindTable
         out KindId retired)
     {
         t.Revision++;
-        survivor = KindId.Unknown;
-        retired = KindId.Unknown;
-
-        KindId old = Lookup(in t, from);
-        if (old.IsUnknown)
-        {
-            return false;
-        }
-
-        KindId existing = Lookup(in t, to);
-        if (!existing.IsUnknown)
-        {
-            if (existing == old)
-            {
-                survivor = old;
-                return true;
-            }
-            survivor = existing;
-            retired = old;
-            return true;
-        }
-
-        t.KindNames[old.Value] = to;
-        Rehash(ref t.kindBuckets, t.KindNames, t.KindCount);
-        survivor = old;
-        return true;
+        bool renamed = Rename(ref t.KindNames, ref t.kindBuckets, ref t.kindLabels, t.KindCount,
+            from, to, out int kept, out int gone);
+        survivor = kept < 0 ? KindId.Unknown : new KindId(kept);
+        retired = gone < 0 ? KindId.Unknown : new KindId(gone);
+        return renamed;
     }
 
-    /// <summary>The relation counterpart of <see cref="Rename"/>, with the same two outcomes.</summary>
+    /// <summary>The relation counterpart of <see cref="Rename"/>, with the same outcomes.</summary>
     public static bool RenameRelation(
         ref KindTable t,
         QualifiedName from,
@@ -270,40 +288,71 @@ public struct KindTable
         out RelationId retired)
     {
         t.Revision++;
-        survivor = RelationId.Unknown;
-        retired = RelationId.Unknown;
+        bool renamed = Rename(ref t.RelationNames, ref t.relationBuckets, ref t.relationLabels, t.RelationCount,
+            from, to, out int kept, out int gone);
+        survivor = kept < 0 ? RelationId.Unknown : new RelationId(kept);
+        retired = gone < 0 ? RelationId.Unknown : new RelationId(gone);
+        return renamed;
+    }
 
-        RelationId old = LookupRelation(in t, from);
-        if (old.IsUnknown)
+    static bool Rename(
+        ref QualifiedName[] names,
+        ref int[] buckets,
+        ref int[] labels,
+        int count,
+        QualifiedName from,
+        QualifiedName to,
+        out int survivor,
+        out int retired)
+    {
+        survivor = -1;
+        retired = -1;
+
+        int old = Find(buckets, labels, names, from, out _);
+        if (old < 0)
         {
             return false;
         }
 
-        RelationId existing = LookupRelation(in t, to);
-        if (!existing.IsUnknown)
+        if (to.Library == names[old].Library)
         {
-            if (existing == old)
-            {
-                survivor = old;
-                return true;
-            }
-            survivor = existing;
-            retired = old;
+            names[old] = names[old].Labelled(to.Name);
+            Rehash(ref labels, names, count, byLabel: true);
+            survivor = old;
             return true;
         }
 
-        t.RelationNames[old.Value] = to;
-        Rehash(ref t.relationBuckets, t.RelationNames, t.RelationCount);
+        int existing = Find(buckets, labels, names, to, out _);
+        if (existing >= 0)
+        {
+            survivor = existing;
+            if (existing != old)
+            {
+                retired = old;
+            }
+            return true;
+        }
+
+        names[old] = to;
+        Rehash(ref buckets, names, count);
+        Rehash(ref labels, names, count, byLabel: true);
         survivor = old;
         return true;
     }
 
+    /// <summary>The relation counterpart of <see cref="Intern"/>.</summary>
     public static RelationId InternRelation(ref KindTable t, QualifiedName name)
     {
-        int bucket = FindBucket(t.relationBuckets, t.RelationNames, name);
-        if (t.relationBuckets[bucket] != 0)
+        int found = Find(t.relationBuckets, t.relationLabels, t.RelationNames, name, out bool made);
+        if (found >= 0)
         {
-            return new RelationId(t.relationBuckets[bucket] - 1);
+            if (made && !name.IsMadeFromLabel)
+            {
+                t.RelationNames[found] = name.Labelled(t.RelationNames[found].Name);
+                Rehash(ref t.relationBuckets, t.RelationNames, t.RelationCount);
+                t.Revision++;
+            }
+            return new RelationId(found);
         }
 
         EnsureRelationCapacity(ref t, t.RelationCount + 1);
@@ -313,25 +362,18 @@ public struct KindTable
         t.RelationNames[index] = name;
         t.RelationSchemas[index] = default;
         t.Revision++;
-
-        if ((t.RelationCount + 1) * 2 > t.relationBuckets.Length)
-        {
-            Rehash(ref t.relationBuckets, t.RelationNames, t.RelationCount);
-        }
-        else
-        {
-            t.relationBuckets[FindBucket(t.relationBuckets, t.RelationNames, name)] = index + 1;
-        }
-
+        Index(ref t.relationBuckets, ref t.relationLabels, t.RelationNames, t.RelationCount, index);
         return new RelationId(index);
     }
 
+    /// <summary>The relation counterpart of <see cref="Lookup"/>.</summary>
     public static RelationId LookupRelation(in KindTable t, QualifiedName name)
     {
-        int slot = t.relationBuckets[FindBucket(t.relationBuckets, t.RelationNames, name)];
-        return slot == 0 ? RelationId.Unknown : new RelationId(slot - 1);
+        int found = Find(t.relationBuckets, t.relationLabels, t.RelationNames, name, out _);
+        return found < 0 ? RelationId.Unknown : new RelationId(found);
     }
 
+    /// <summary>The relation's identity, with the label it is shown by.</summary>
     public static QualifiedName RelationNameOf(in KindTable t, RelationId relation)
     {
         if (relation.Value < 0 || relation.Value >= t.RelationCount)
@@ -341,7 +383,53 @@ public struct KindTable
         return t.RelationNames[relation.Value];
     }
 
-    // Linear probing in a power-of-two table.
+    /// <summary>
+    /// The slot of the entry a name finds, or -1. By identity first. A made name then finds the
+    /// first entry of its library and label, and a stated identity the first entry of its label
+    /// whose own identity is made from that label, which <paramref name="madeEntry"/> reports, so
+    /// the caller can give it the stated identity.
+    /// </summary>
+    static int Find(int[] buckets, int[] labels, QualifiedName[] names, QualifiedName name, out bool madeEntry)
+    {
+        madeEntry = false;
+        if (buckets == null)
+        {
+            return -1;
+        }
+
+        int slot = buckets[FindBucket(buckets, names, name)];
+        if (slot != 0)
+        {
+            return slot - 1;
+        }
+        if (name.Name == null)
+        {
+            return -1;
+        }
+
+        int mask = labels.Length - 1;
+        int at = QualifiedName.LabelHash(name.Library, name.Name) & mask;
+        while (true)
+        {
+            int entry = labels[at];
+            if (entry == 0)
+            {
+                return -1;
+            }
+            QualifiedName held = names[entry - 1];
+            if (held.Library == name.Library && string.Equals(held.Name, name.Name, StringComparison.Ordinal)
+                && (name.IsMadeFromLabel || held.IsMadeFromLabel))
+            {
+                madeEntry = held.IsMadeFromLabel;
+                return entry - 1;
+            }
+            at = (at + 1) & mask;
+        }
+    }
+
+    // Linear probing in power-of-two tables: one by identity, holding each identity once, and one by
+    // library and label, holding every entry, so a label finds each kind that has it in the order
+    // they were interned.
 
     static int FindBucket(int[] buckets, QualifiedName[] names, QualifiedName name)
     {
@@ -363,12 +451,51 @@ public struct KindTable
         }
     }
 
-    static void Rehash(ref int[] buckets, QualifiedName[] names, int count)
+    static int FreeLabelBucket(int[] labels, QualifiedName name)
     {
-        buckets = new int[buckets.Length * 2];
+        int mask = labels.Length - 1;
+        int at = QualifiedName.LabelHash(name.Library, name.Name) & mask;
+        while (labels[at] != 0)
+        {
+            at = (at + 1) & mask;
+        }
+        return at;
+    }
+
+    static void Index(ref int[] buckets, ref int[] labels, QualifiedName[] names, int count, int index)
+    {
+        if ((count + 1) * 2 > buckets.Length)
+        {
+            Rehash(ref buckets, names, count);
+            Rehash(ref labels, names, count, byLabel: true);
+            return;
+        }
+        buckets[FindBucket(buckets, names, names[index])] = index + 1;
+        labels[FreeLabelBucket(labels, names[index])] = index + 1;
+    }
+
+    static void Rehash(ref int[] buckets, QualifiedName[] names, int count, bool byLabel = false)
+    {
+        int size = buckets.Length;
+        while ((count + 1) * 2 > size)
+        {
+            size *= 2;
+        }
+        buckets = new int[size];
         for (int i = 0; i < count; i++)
         {
-            buckets[FindBucket(buckets, names, names[i])] = i + 1;
+            if (byLabel)
+            {
+                buckets[FreeLabelBucket(buckets, names[i])] = i + 1;
+            }
+            else
+            {
+                int at = FindBucket(buckets, names, names[i]);
+                if (buckets[at] == 0)
+                {
+                    buckets[at] = i + 1;
+                }
+            }
         }
     }
 

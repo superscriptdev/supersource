@@ -329,15 +329,22 @@ public class Spec_Declaring : IDisposable
             "--label", "On Formats" }, out string said, out string errors));
         Assert.Equal("", errors);
         Assert.Contains("seeded from", said);
+        // new names the kinds it seeded by their labels.
+        Assert.Contains("article", said.Split('\n')[0]);
         Assert.Contains("root       n0  article", said);
 
         Assert.Equal(0, Run(new[] { "stat", document }, out string stat, out _));
         Assert.Contains("uninterpretable  0", stat);
+        // declare names a kind by its library and name, so its identity is made from its label.
+        Assert.Matches(@"kinds +\d+ named, \d+ known by their label alone", stat);
 
         Assert.Equal(0, Run(new[] { "kinds", document }, out string carried, out _));
         Assert.Contains("article", carried);
         Assert.Contains("ChildOrderSignificant", carried);
         Assert.Contains("text", carried);
-        Assert.Contains("documents", carried);
+
+        // The document names the relations its links use, and it has none yet: a kind lists no
+        // relations to carry one in (Quire docs/proposals/101, decision 5).
+        Assert.DoesNotContain("relation documents", carried);
     }
 }

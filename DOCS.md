@@ -64,8 +64,8 @@ dotnet run --project src/Supersource.Cli -c Release -- stat tests/fixtures/vec.s
 
 ```
 nodes            16 live, 23 deleted
-kinds            12 named
-relations        5 named
+kinds            12 named, 12 known by their label alone
+relations        5 named, 5 known by their label alone
 
 uninterpretable  0  0.0%  no embedded schema
 opaque interior  0  0.0%  declared
@@ -75,8 +75,9 @@ payload bytes    62, 0 opaque (0%)
 unread sections  0
 ```
 
-The fixtures were authored by kind libraries outside this repository; see
-[Fixture provenance](#fixture-provenance).
+A kind or relation known by its label alone has an identity made from that label, as every one a
+major-5 file names has and every one a C# library has not renamed. The fixtures were authored by kind
+libraries outside this repository; see [Fixture provenance](#fixture-provenance).
 
 ## Terms
 
@@ -130,14 +131,30 @@ it; see [References into other sources](#references-into-other-sources).
 
 ## Kinds and schemas
 
-A kind has a qualified name: the `SourceId` of the library that defines it and a local name, so
-two libraries can both define `table` without colliding. The defining library is a source like
-any other; declaring kinds into it is what makes it a **kind library**.
+A kind is known by its **identity**: the `SourceId` of the library that declares it and a number
+there, which the library states. Its name is a **label** every file carries beside the identity,
+so two libraries can both define `table`, and two nested modules of one source can, without
+colliding. Renaming a kind changes its label and keeps the kind: a program with the library shows
+the new name, a program without it shows the label the file carries, and the next write by a
+program with the library carries the new label. A relation is known the same way. The defining
+library is a source like any other; declaring kinds into it is what makes it a **kind library**.
+
+A name can also stand for a kind: `new QualifiedName(library, "table")` is the identity made from
+the name, and stands for the kind the library calls `table`. A table that holds the library finds
+the kind it states for that name, and one that does not keeps the made identity. A file written
+before major 6 names its kinds so, and reads as the identities its libraries state.
+
+A library written in C#, as the language's code and standard kinds are, gives each kind the
+identity made from the name it was first given, so every file written before major 6 already holds
+it. A kind renamed there is `QualifiedName.Renamed(library, first, name)`: the identity of its first
+name with its new label, which files written before the rename hold. A library written as text
+states each kind's number: the node of its declaration.
 
 A kind's **schema** says what a reader without the kind's software can know about its nodes: its
-structural facts, how its payload reads, and which relations its nodes use. A relation's schema
-says how its edge data reads. Schemas describe; they do not constrain. Nothing in a schema says
-which children a node may have.
+structural facts and how its payload reads. A relation's schema says how its edge data reads.
+Schemas describe; they do not constrain. Nothing in a schema says which children a node may have
+or which relations its links use: a link of any relation may leave a piece of any kind, and what
+may go inside or point at what is a check in the family's own code.
 
 | `StructuralFact` | what it tells a reader |
 |---|---|
@@ -176,8 +193,9 @@ length — `none`, or `one` *T* — the file does not store it either.
 Every file carries the schemas of the kinds and relations it names, in its `Schemas` section, so
 it reads alone: a reader with none of the libraries that defined its kinds can still walk, check,
 diff and merge it. A kind library's file also carries the schemas of the kinds it declares itself
-— those whose qualified name's library is the source's own identity — whether or not any node
-uses them yet.
+— those whose library is the source's own identity — whether or not any node uses them yet, and of
+the relations it declares, whether or not any link uses them. A file names any other relation only
+when one of its links uses it.
 
 A kind with no schema is **uninterpretable**: its nodes still read, round-trip and can be edited,
 but a reader knows nothing about their bytes. The `every-kind-is-interpretable` rule reports them.
@@ -207,9 +225,12 @@ depends on, which references are unpinned, and whether fetched bytes match a pin
 ### Content hashes and pins
 
 A source's **content hash** is a SHA-256 of its *state*: every live node by id, with its kind's
-name, payload, children and references, then the schemas of the kinds and relations in use,
-named rather than numbered (`SourceHash`). Two files that read as the same graph have the same
-hash however they were saved — appended to or written in full, in this major or an older one. A
+library and label, payload, children and references, then the schemas of the kinds and relations
+in use, named rather than numbered (`SourceHash`). Two files that read as the same graph have the
+same hash however they were saved — appended to or written in full, in this major or an older one.
+The one exception is the relations a major-5 schema listed, which that file's hash covers and a
+file of major 6 has no more, so a file rewritten at major 6 takes the hash of its graph without
+them. A
 **pin** is a content hash in a dependency: it names one exact version. The checksum is a
 different thing, a digest of a file's bytes; see [Integrity](#integrity).
 
@@ -243,9 +264,8 @@ each is (`RuleSet`); reading a file runs none of them.
 | `payload-matches-the-schema` | payloads whose bytes do not read as their kind's format says |
 | `edge-data-matches-the-relation` | edge data that does not read as its relation's format says |
 
-`RelationCheck.Check` reports references whose relation the owning kind's schema does not list,
-alongside unbound and dangling references. Callers can pass `permittedRelations` to allow chosen
-extension relations; by default it permits none.
+`RelationCheck.Check` reports nodes whose kind has no schema, and unbound and dangling
+references. A link of any relation passes, since a kind lists none.
 
 ## Edits, diff and merge
 
@@ -315,8 +335,10 @@ dotnet run --project src/Supersource.Cli -- new doc.ss --root article --kinds pr
 ```
 
 `new` mints an identity, adds a root and writes the schemas the source uses. `--root` names a kind
-seeded from the source given by `--kinds`, or else is a plain name that becomes a kind of the new
-source's own, with a text payload: a source needs no other library's kind to start from.
+seeded from the source given by `--kinds` by its label, or by `library-id/label` where two seeded
+kinds share one, or else is a plain name that becomes a kind of the new source's own, with a text
+payload: a source needs no other library's kind to start from. `new` names the kinds it seeded by
+their labels, and each keeps the identity its library gave it.
 `--identity` takes 32 hex digits instead of minting, for a library its consumers pin. `--label`
 sets the root's payload and needs a root whose payload is text.
 
@@ -585,8 +607,8 @@ sections, each:  id (u32) · length (u64) · bytes
 | id | section | holds |
 |---|---|---|
 | 1 | `Identity` | the source's id (16 bytes), its root (svar), its next id (uvar) |
-| 2 | `KindNames` | the kind names the file uses, each library id once, names under it |
-| 3 | `RelationNames` | the relation names, the same way |
+| 2 | `KindNames` | the kinds the file uses, each library id once, then each kind's number and label |
+| 3 | `RelationNames` | the relations, the same way |
 | 8 | `Schemas` | the schema of every kind and relation the file names, by name-table slot |
 | 4 | `Nodes` | the live nodes, in id order, as runs |
 | 6 | `Checksum` | a SHA-256 of the other sections except journals |
@@ -604,8 +626,12 @@ it, the payload, its children as deltas, and its references, each `uvar ((relati
 explicitLength)`, the target plus one (zero for unbound), and the edge data. No parent and no
 flags are stored: a parent is read off its parent's child list, and everything written is live.
 
-`Schemas` is, per kind, its slot, its facts (u16), its payload format and the slots of the
-relations it uses; then, per relation with edge data, its slot and format. A format is a form byte
+A name table is the libraries it names, each id once, then per name `uvar librarySlot · uvar
+number · uvar labelLength · label`. The number is the identity's number in its library, and 0 for
+an identity made from the label it carries.
+
+`Schemas` is, per kind, its slot, its facts (u16) and its payload format; then, per relation with
+edge data, its slot and format. A format is a form byte
 (none 0, opaque 1, text 2, one 3, many 4, text after a header 5) followed by its elements; an
 element is a size, a field count, and per field a name, a scalar byte, an offset and a repeat.
 
@@ -651,10 +677,15 @@ answers which state a source holds. They are different on purpose.
 
 ### Versions
 
-The format is at **major 5, minor 0**. A minor version adds compatible sections; a major version
+The format is at **major 6, minor 0**. A minor version adds compatible sections; a major version
 changes layout or interpretation in a way an older reader cannot safely preserve, and a reader
-refuses a newer major. This build reads majors 1 to 5 and writes 5; `upgrade` rewrites a file in the
+refuses a newer major. This build reads majors 1 to 6 and writes 6; `upgrade` rewrites a file in the
 current major, keeping its content and identities.
+
+Major 6 names each kind and relation by its identity, with its name as a label beside it, and its
+schemas list no relations. Reading major 5 gives each name the identity made from it, which a table
+holding its library resolves to the identity the library states, and keeps the relations its
+schemas listed for the file's content hash alone.
 
 Major 5 moved schemas from nodes into a section, stored each node once (no parent, no flags, no
 dead slots, no length a format fixes), put the next id in the identity section, and put each

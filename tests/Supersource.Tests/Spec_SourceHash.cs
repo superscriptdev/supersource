@@ -118,12 +118,42 @@ public class Spec_SourceHash : IDisposable
     [InlineData("ordinary-v2.ss")]
     [InlineData("vec-v4.ss")]
     [InlineData("externs-v4.ss")]
-    public void Upgrading_a_file_keeps_its_hash(string name)
+    public void Upgrading_a_file_keeps_its_hash_apart_from_the_relations_its_schemas_listed(string name)
     {
         byte[] old = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "legacy", name));
         SourceFile before = SourceRead.FromBytes(old);
         SourceFile after = SourceRead.FromBytes(SourceWrite.ToBytes(in before));
-        Assert.Equal(SourceHash.Of(in before), SourceHash.Of(in after));
+
+        // The older file's hash covers the relations its schemas listed, which a schema lists no
+        // more since major 6 (Quire docs/proposals/101, decision 5). Its graph and every other
+        // part of its schemas hash as they did.
+        SourceFile unlisted = Unlisted(old);
+        Assert.Equal(SourceHash.Of(in unlisted), SourceHash.Of(in after));
+
+        // And from then on writing it keeps its hash.
+        Assert.Equal(SourceHash.Of(in after), SourceHash.Of(SourceRead.FromBytes(SourceWrite.ToBytes(in after))));
+    }
+
+    /// <summary>A file's source with the same names and schemas, without the relations its schemas listed.</summary>
+    static SourceFile Unlisted(byte[] bytes)
+    {
+        SourceFile file = SourceRead.FromBytes(bytes);
+        KindTable table = KindTable.Create();
+        for (int i = 0; i < file.Table.RelationCount; i++)
+        {
+            RelationId relation = KindTable.InternRelation(ref table, file.Table.RelationNames[i]);
+            KindTable.DefineRelation(ref table, relation, KindTable.RelationSchemaOf(in file.Table, new RelationId(i)).Payload);
+        }
+        for (int i = 0; i < file.Table.KindCount; i++)
+        {
+            KindId kind = KindTable.Intern(ref table, file.Table.KindNames[i]);
+            if (!KindTable.HasSchema(in file.Table, new KindId(i))) continue;
+            KindSchema schema = KindTable.SchemaOf(in file.Table, new KindId(i));
+            KindTable.DefineSchema(ref table, kind, schema.Facts, schema.Payload);
+        }
+        KindRemap.Apply(ref file.Src, in file.Table, ref table);
+        file.Table = table;
+        return file;
     }
 
     [Fact]

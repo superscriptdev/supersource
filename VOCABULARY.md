@@ -76,18 +76,24 @@ source; a content hash says *which version* of it, however the file happens to b
 
 ## Kinds and schemas
 
-**kind** — What a node is: a qualified name and a schema. A node can change kind without
+**kind** — What a node is: an identity, a label and a schema. A node can change kind without
 changing identity. Identity is which thing; kind is what it is now.
 
-**qualified name** — The name of a kind or relation: the source id of the library that
-declares it, plus a local name. Two libraries can both define `table` without colliding.
+**kind identity** — Which kind a kind is: the source id of the library that declares it, plus a
+number there, which the library states or which is made from the name the kind was first given. A
+rename keeps it.
+
+**label** — The name a kind or relation is shown by, carried beside its identity in every file.
+Two kinds may share a label.
+
+**qualified name** — A kind's or relation's identity with its label (`QualifiedName`). A
+qualified name made from a library and a name stands for the kind the library calls by that name.
 
 **kind library** — A source that declares kinds and relations. Its source id is the library
-half of their qualified names.
+half of their identities.
 
 **schema** — What a kind declares about its nodes, so a reader without the kind's software can
-walk them, check them and write them back unchanged: its structural facts, its payload format
-and the relations its nodes use.
+walk them, check them and write them back unchanged: its structural facts and its payload format.
 
 **embedded schema** — Every file carries the schema of every kind and relation it names, so it
 can be read with nothing else installed, and a kind library's file also carries the kinds it

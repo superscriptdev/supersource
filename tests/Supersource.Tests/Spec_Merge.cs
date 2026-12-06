@@ -789,7 +789,8 @@ public class Spec_Merge
         KindId ourParagraph = KindTable.Lookup(in ours.Table, new QualifiedName(Library, "paragraph"));
         Assert.NotEqual(theirParagraph.Value, ourParagraph.Value);
 
-        RelationId theirAbout = KindTable.LookupRelation(in theirs.Table, new QualifiedName(Library, "about"));
+        // The file names no `about`, since none of its links is one; their session has the family.
+        RelationId theirAbout = KindTable.InternRelation(ref theirs.Table, new QualifiedName(Library, "about"));
 
         NodeId added = SourceBuild.AddChild(ref theirs.Src, theirs.Src.Root, theirParagraph);
         SourceBuild.SetPayload(ref theirs.Src, added, Encoding.UTF8.GetBytes("theirs"));

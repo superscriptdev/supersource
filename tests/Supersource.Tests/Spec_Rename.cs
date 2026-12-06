@@ -88,7 +88,6 @@ public class Spec_Rename
 
         // Nothing is wrong with the source. Nothing at all.
         Assert.Equal(0, Findings(in reopened, FindingKind.UnresolvedKind));
-        Assert.Equal(0, Findings(in reopened, FindingKind.UndeclaredRelation));
         Assert.Equal(SourceWrite.ToBytes(in w.File), SourceWrite.ToBytes(in reopened));
 
         // And yet the tag this build knows how to draw appears nowhere in it.
@@ -137,9 +136,8 @@ public class Spec_Rename
         Assert.Equal("a note",
             Encoding.UTF8.GetString(SourceWalk.Payload(in back.Src, w.Root)));
 
-        // ...and nothing reports as uninterpretable or undeclared.
+        // ...and nothing reports as uninterpretable.
         Assert.Equal(0, Findings(in back, FindingKind.UnresolvedKind));
-        Assert.Equal(0, Findings(in back, FindingKind.UndeclaredRelation));
     }
 
     [Fact]

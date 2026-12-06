@@ -1,5 +1,6 @@
 using System;
 using System.Text;
+using Supersource.Format;
 using Supersource.Kinds;
 using Supersource.Resolve;
 using Xunit;
@@ -123,28 +124,56 @@ public class Spec_Resolve
     }
 
     [Fact]
-    public void A_relation_a_kind_does_not_declare_is_reported()
+    public void A_link_of_any_relation_may_leave_a_piece_of_any_kind()
     {
         World w = Build();
 
         NodeId use = SourceBuild.AddChild(ref w.Src, w.CakeStep, w.Use);
-        SourceBuild.AddRef(ref w.Src, use, w.Uses, w.Flour);    // declared
-        SourceBuild.AddRef(ref w.Src, use, w.Notes, w.Cake);    // not declared
+        SourceBuild.AddRef(ref w.Src, use, w.Uses, w.Flour);
+        SourceBuild.AddRef(ref w.Src, use, w.Notes, w.Cake);
 
         Finding[] findings = null;
-        int count = RelationCheck.Check(in w.Src, in w.Table, ref findings);
+        Assert.Equal(0, RelationCheck.Check(in w.Src, in w.Table, ref findings));
+    }
 
-        int undeclared = 0;
-        for (int i = 0; i < count; i++)
-        {
-            if (findings[i].Kind == FindingKind.UndeclaredRelation)
-            {
-                Assert.Equal(use, findings[i].Node);
-                Assert.Equal(1, findings[i].RefIndex);
-                undeclared++;
-            }
-        }
-        Assert.Equal(1, undeclared);
+    [Fact]
+    public void A_comment_on_a_paragraph_passes_and_its_relation_keeps_its_data_format()
+    {
+        // A comments family's link kept on a documents family's paragraph: neither family names
+        // the other (Quire docs/proposals/101, decision 5).
+        SourceId documents = SourceId.Mint();
+        SourceId comments = SourceId.Mint();
+        SourceFile file = SourceFile.Create(16);
+        SourceBuild.MintIdentity(ref file.Src);
+
+        KindId paragraph = KindTable.Intern(ref file.Table, new QualifiedName(documents, "paragraph"));
+        KindId comment = KindTable.Intern(ref file.Table, new QualifiedName(comments, "comment"));
+        RelationId commentsOn = KindTable.InternRelation(ref file.Table, new QualifiedName(comments, "comments_on"));
+        KindTable.DefineSchema(ref file.Table, paragraph, StructuralFact.None, PayloadFormat.Text);
+        KindTable.DefineSchema(ref file.Table, comment, StructuralFact.None, PayloadFormat.Text);
+        PayloadFormat range = PayloadFormat.One(PayloadElement.Of(16,
+            PayloadField.Of("start", PayloadScalar.I64, 0),
+            PayloadField.Of("length", PayloadScalar.I64, 8)));
+        KindTable.DefineRelation(ref file.Table, commentsOn, range);
+
+        NodeId root = SourceBuild.AddRoot(ref file.Src, paragraph);
+        SourceBuild.SetPayload(ref file.Src, root, Encoding.UTF8.GetBytes("some words of a paragraph"));
+        NodeId note = SourceBuild.AddChild(ref file.Src, root, comment);
+        byte[] address = new byte[16];
+        address[0] = 5;
+        address[8] = 5;
+        SourceBuild.AddRef(ref file.Src, note, commentsOn, root, address);
+
+        Finding[] findings = null;
+        Assert.Equal(0, RelationCheck.Check(in file.Src, in file.Table, ref findings));
+
+        // A reader without either family keeps the link, and reads its address by the format the
+        // file carries for the relation.
+        SourceFile back = SourceRead.FromBytes(SourceWrite.ToBytes(in file));
+        Assert.Equal(0, RelationCheck.Check(in back.Src, in back.Table, ref findings));
+        Ref link = SourceWalk.RefAt(in back.Src, note, 0);
+        Assert.Equal(range, KindTable.RelationSchemaOf(in back.Table, link.Relation).Payload);
+        Assert.Equal(address, SourceWalk.EdgeData(in back.Src, in link).ToArray());
     }
 
     [Fact]
@@ -171,7 +200,7 @@ public class Spec_Resolve
     }
 
     [Fact]
-    public void An_uninterpretable_kind_reports_once_and_suppresses_relation_noise()
+    public void An_uninterpretable_kind_reports_once()
     {
         World w = Build();
 
@@ -183,26 +212,18 @@ public class Spec_Resolve
         Finding[] findings = null;
         int count = RelationCheck.Check(in w.Src, in w.Table, ref findings);
 
-        int unresolved = 0;
-        int undeclared = 0;
+        int about = 0;
         for (int i = 0; i < count; i++)
         {
             if (findings[i].Node != node)
             {
                 continue;
             }
-            if (findings[i].Kind == FindingKind.UnresolvedKind)
-            {
-                unresolved++;
-            }
-            if (findings[i].Kind == FindingKind.UndeclaredRelation)
-            {
-                undeclared++;
-            }
+            Assert.Equal(FindingKind.UnresolvedKind, findings[i].Kind);
+            about++;
         }
 
-        Assert.Equal(1, unresolved);
-        Assert.Equal(0, undeclared);
+        Assert.Equal(1, about);
     }
 
     [Fact]
@@ -215,46 +236,5 @@ public class Spec_Resolve
 
         Finding[] findings = null;
         Assert.Equal(0, RelationCheck.Check(in w.Src, in w.Table, ref findings));
-    }
-
-    [Fact]
-    public void Extension_relations_require_explicit_permission()
-    {
-        KindTable table = TestKinds.CreateTable(out TestKinds.Ids boot);
-        RelationId producedBy = KindTable.InternRelation(ref table, new QualifiedName(SourceId.Mint(), "produced-by"));
-        RelationId generatedFrom = KindTable.InternRelation(ref table, new QualifiedName(SourceId.Mint(), "generated-from"));
-
-        SourceId library = SourceId.Mint();
-        KindId thing = KindTable.Intern(ref table, new QualifiedName(library, "thing"));
-        RelationId mine = KindTable.InternRelation(ref table, new QualifiedName(library, "mine"));
-
-        // Declares nothing at all, which is the ordinary case for a kind that never expected
-        // to be produced by anything.
-        KindTable.DefineSchema(ref table, thing, StructuralFact.None,
-            PayloadFormat.None, default);
-
-        Source src = Source.Create(16);
-        SourceBuild.MintIdentity(ref src);
-        NodeId root = SourceBuild.AddRoot(ref src, thing);
-        NodeId made = SourceBuild.AddChild(ref src, root, thing);
-
-        SourceBuild.AddRef(ref src, made, producedBy, root);
-        SourceBuild.AddRef(ref src, made, generatedFrom, root);
-
-        Finding[] found = null;
-        int count = RelationCheck.Check(in src, in table, ref found);
-
-        Assert.Equal(2, count);
-        Assert.All(found.AsSpan(0, count).ToArray(), f => Assert.Equal(FindingKind.UndeclaredRelation, f.Kind));
-        RelationId[] allowed = { producedBy, generatedFrom };
-        count = RelationCheck.Check(in src, in table, ref found, allowed);
-        Assert.Equal(0, count);
-
-        // Permission is limited to the supplied relations.
-        SourceBuild.AddRef(ref src, made, mine, root);
-        count = RelationCheck.Check(in src, in table, ref found, allowed);
-
-        Assert.Contains(found.AsSpan(0, count).ToArray(),
-            f => f.Kind == FindingKind.UndeclaredRelation && f.Node == made);
     }
 }

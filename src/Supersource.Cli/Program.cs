@@ -488,7 +488,11 @@ public static class Program
         }
     }
 
-    /// <summary>Prints the embedded schemas without loading their authoring libraries.</summary>
+    /// <summary>
+    /// Prints the embedded schemas without loading their authoring libraries: each kind by its
+    /// label, with its library, its identity there and its schema, then each relation the file
+    /// names, with what its links carry.
+    /// </summary>
     static int Kinds(string path)
     {
         SourceFile file = SourceRead.FromFile(path);
@@ -507,28 +511,49 @@ public static class Program
             KindSchema schema = KindTable.SchemaOf(in file.Table, kind);
 
             Console.WriteLine(name.Name.PadRight(24) + (has ? "" : "(no schema)"));
+            Console.WriteLine("    library    " + name.Library);
+            Console.WriteLine("    identity   " + Identity(name));
             if (!has)
             {
                 continue;
             }
 
             described++;
-            Console.WriteLine("    library    " + name.Library);
             Console.WriteLine("    facts      " + (schema.Facts == StructuralFact.None
                 ? "none" : schema.Facts.ToString()));
             Console.WriteLine("    payload    " + schema.Payload);
-
-            ReadOnlySpan<RelationId> uses = KindTable.UsedRelations(in file.Table, kind);
-            for (int r = 0; r < uses.Length; r++)
-            {
-                Console.WriteLine("    uses       " +
-                    KindTable.RelationNameOf(in file.Table, uses[r]).Name);
-            }
         }
 
         Console.WriteLine();
         Console.WriteLine(described + " of " + file.Table.KindCount + " kind(s) described");
+
+        bool first = true;
+        for (int i = 0; i < file.Table.RelationCount; i++)
+        {
+            RelationId relation = new RelationId(i);
+            QualifiedName name = KindTable.RelationNameOf(in file.Table, relation);
+            if (name.IsNone)
+            {
+                continue;
+            }
+
+            if (first)
+            {
+                Console.WriteLine();
+                first = false;
+            }
+            Console.WriteLine("relation " + name.Name);
+            Console.WriteLine("    library    " + name.Library);
+            Console.WriteLine("    identity   " + Identity(name));
+            Console.WriteLine("    carries    " + KindTable.RelationSchemaOf(in file.Table, relation).Payload);
+        }
         return 0;
+    }
+
+    /// <summary>A kind's or relation's number within its library, or that it is made from its label.</summary>
+    static string Identity(QualifiedName name)
+    {
+        return name.IsMadeFromLabel ? "its label" : name.Local.ToString(CultureInfo.InvariantCulture);
     }
 
     /// <summary>
@@ -853,9 +878,24 @@ public static class Program
             }
         }
 
+        // A kind or relation whose identity is made from its label has no number its library
+        // states, as one read from a major-5 file or named by text has until its library is known.
+        int kindsByLabel = 0;
+        for (int i = 0; i < file.Table.KindCount; i++)
+        {
+            QualifiedName name = KindTable.NameOf(in file.Table, new KindId(i));
+            if (!name.IsNone && name.IsMadeFromLabel) kindsByLabel++;
+        }
+        int relationsByLabel = 0;
+        for (int i = 0; i < file.Table.RelationCount; i++)
+        {
+            QualifiedName name = KindTable.RelationNameOf(in file.Table, new RelationId(i));
+            if (!name.IsNone && name.IsMadeFromLabel) relationsByLabel++;
+        }
+
         Console.WriteLine("nodes            " + live + " live, " + file.Src.DeletedNodeCount() + " deleted");
-        Console.WriteLine("kinds            " + file.Table.KindCount + " named");
-        Console.WriteLine("relations        " + file.Table.RelationCount + " named");
+        Console.WriteLine("kinds            " + file.Table.KindCount + " named, " + kindsByLabel + " known by their label alone");
+        Console.WriteLine("relations        " + file.Table.RelationCount + " named, " + relationsByLabel + " known by their label alone");
         Console.WriteLine();
         Console.WriteLine("uninterpretable  " + noSchema + Percent(noSchema, live) + "  no embedded schema");
         Console.WriteLine("opaque interior  " + declaredOpaque + Percent(declaredOpaque, live) + "  declared");

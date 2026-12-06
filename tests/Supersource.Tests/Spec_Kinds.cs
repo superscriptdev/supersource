@@ -145,22 +145,18 @@ public class Spec_Kinds
     }
 
     [Fact]
-    public void A_schema_carries_the_relations_its_kind_uses()
+    public void A_schema_lists_no_relations_and_a_file_names_those_its_links_use()
     {
         SourceFile back = Saved(Author());
         KindTable reader = back.Table;
 
+        // A kind lists no relations (Quire docs/proposals/101, decision 5).
         KindId transition = KindTable.Lookup(in reader, StateMachines.Transition);
-        RelationId targets = KindTable.LookupRelation(in reader, StateMachines.TargetsRelation);
-        ReadOnlySpan<RelationId> used = KindTable.UsedRelations(in reader, transition);
-        Assert.Equal(1, used.Length);
-        Assert.Equal(targets, used[0]);
+        Assert.Equal(0, KindTable.UsedRelations(in reader, transition).Length);
 
-        // A relation no edge has is still named, because a schema lists it.
-        KindId state = KindTable.Lookup(in reader, StateMachines.State);
-        RelationId sources = KindTable.LookupRelation(in reader, StateMachines.DocumentsRelation);
-        Assert.False(sources.IsUnknown);
-        Assert.Equal(sources, KindTable.UsedRelations(in reader, state)[0]);
+        // The relation a transition's links use is named; one no link has is not.
+        Assert.False(KindTable.LookupRelation(in reader, StateMachines.TargetsRelation).IsUnknown);
+        Assert.True(KindTable.LookupRelation(in reader, StateMachines.DocumentsRelation).IsUnknown);
     }
 
     [Fact]

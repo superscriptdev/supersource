@@ -222,7 +222,8 @@ public class Spec_EdgeData
         RelationId here = KindTable.LookupRelation(in back.Table, new QualifiedName(Library, "plain"));
         Assert.Equal(PayloadFormat.None, KindTable.RelationSchemaOf(in back.Table, here).Payload);
 
-        RelationId marks = KindTable.LookupRelation(in back.Table, MarksName);
-        Assert.Equal(PayloadFormat.One(PayloadScalar.I64), KindTable.RelationSchemaOf(in back.Table, marks).Payload);
+        // A file names the relations its links use, and no link of this one marks anything: a
+        // schema lists no relations to carry one in (Quire docs/proposals/101, decision 5).
+        Assert.True(KindTable.LookupRelation(in back.Table, MarksName).IsUnknown);
     }
 }

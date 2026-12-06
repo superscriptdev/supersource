@@ -174,14 +174,12 @@ public static class ExternalKinds
         ids.Dependency = KindTable.Intern(ref table, Dependency);
 
         KindTable.DefineSchema(ref table, ids.ExternalRef, StructuralFact.None,
-            PayloadFormat.One(PayloadElement.Of(8, PayloadField.Of("node", PayloadScalar.I64, 0))),
-            new RelationId[] { ids.Of });
+            PayloadFormat.One(PayloadElement.Of(8, PayloadField.Of("node", PayloadScalar.I64, 0))));
 
         KindTable.DefineSchema(ref table, ids.Dependency, StructuralFact.None,
             PayloadFormat.TextAfter(PayloadElement.Of(AddressBytes,
                 PayloadField.Of("source", PayloadScalar.U8, 0, 16),
-                PayloadField.Of("hash", PayloadScalar.U8, 16, 32))),
-            default);
+                PayloadField.Of("hash", PayloadScalar.U8, 16, 32))));
 
         return ids;
     }

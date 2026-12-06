@@ -196,9 +196,11 @@ public sealed class SeamEdit : IDisposable
     /// <summary>
     /// What a write carries: the operations that turn the source the session sent into the one the
     /// verb left, as a journal section's contents numbered by the session's kinds and relations. A
-    /// kind or a relation they name that the session's source does not hold, and a relation such a
-    /// kind's schema uses, take the next numbers after the session's own, in the order the
-    /// operations first name them, and travel beside the journal.
+    /// kind or a relation they name that the session's source does not hold takes the next number
+    /// after the session's own, in the order the operations first name them, and travels beside the
+    /// journal with its schema. The names and schemas are laid out as format major 5 lays them out,
+    /// a label for each name and an empty relation list for each schema, which is how a live
+    /// project reads them.
     /// </summary>
     public static SeamEntry Entry(in SourceFile sent, in SourceFile edited, out int operations)
     {
@@ -215,9 +217,6 @@ public sealed class SeamEdit : IDisposable
                 KindId kind = ops[i].NodeKind;
                 kindSlot[kind.Value] = kinds + newKinds.Count;
                 newKinds.Add(kind.Value);
-                if (KindTable.HasSchema(in edited.Table, kind))
-                    foreach (RelationId used in KindTable.UsedRelations(in edited.Table, kind))
-                        Number(used.Value, relationSlot, relations, newRelations);
             }
             if (JournalCodec.NamesRelation(ops[i].Kind)) Number(ops[i].Relation.Value, relationSlot, relations, newRelations);
         }
@@ -233,8 +232,8 @@ public sealed class SeamEdit : IDisposable
         for (int i = 0; i < kindNames.Length; i++) kindNames[i] = KindTable.NameOf(in edited.Table, new KindId(newKinds[i]));
         var relationNames = new QualifiedName[newRelations.Count];
         for (int i = 0; i < relationNames.Length; i++) relationNames[i] = KindTable.RelationNameOf(in edited.Table, new RelationId(newRelations[i]));
-        byte[] schemas = SchemaSection.Write(in edited.Table, newKinds.ToArray(), newRelations.ToArray(), relationSlot, kinds, relations);
-        return new SeamEntry(bytes.ToArray(), kinds, relations, SourceWrite.WriteNames(kindNames), SourceWrite.WriteNames(relationNames), schemas);
+        byte[] schemas = SchemaSection.Write(in edited.Table, newKinds.ToArray(), newRelations.ToArray(), kinds, relations, listsRelations: true);
+        return new SeamEntry(bytes.ToArray(), kinds, relations, SourceWrite.WriteNames(kindNames, WireMajor), SourceWrite.WriteNames(relationNames, WireMajor), schemas);
     }
 
     // A file's slots by handle, as long as the table, with how many the file numbers.
@@ -281,7 +280,7 @@ public sealed class SeamEdit : IDisposable
         for (int i = 0; i < relationSlot.Length; i++) if (relationSlot[i] >= 0) relations[relationSlot[i]] = new RelationId(i);
         for (int i = 0; i < kindNames.Length; i++) kinds[kindCount + i] = KindTable.Intern(ref file.Table, kindNames[i]);
         for (int i = 0; i < relationNames.Length; i++) relations[relationCount + i] = KindTable.InternRelation(ref file.Table, relationNames[i]);
-        if (entry.Schemas.Length > 0) SchemaSection.Read(ByteReader.Over(entry.Schemas), ref file.Table, kinds, relations);
+        if (entry.Schemas.Length > 0) SchemaSection.Read(ByteReader.Over(entry.Schemas), ref file.Table, kinds, relations, listsRelations: true);
 
         // The source numbers them from now on, so the next write's extras start after them.
         kindSlot = Slots(kindSlot, file.Table.KindCount, out _);
@@ -294,7 +293,13 @@ public sealed class SeamEdit : IDisposable
     }
 
     static QualifiedName[] Names(byte[] section) =>
-        section.Length == 0 ? Array.Empty<QualifiedName>() : SourceRead.ReadNames(ByteReader.Over(section), SourceWrite.FormatMajor);
+        section.Length == 0 ? Array.Empty<QualifiedName>() : SourceRead.ReadNames(ByteReader.Over(section), WireMajor);
+
+    /// <summary>
+    /// The format major whose layout the live-project wire gives names and schemas: a live project
+    /// names a kind by its library and label, and reads a schema with a relation list.
+    /// </summary>
+    const ushort WireMajor = 5;
 
     /// <summary>What a verb says of an answer, in one line.</summary>
     public static string Said(SeamAnswer answer) => Said(answer, null);
