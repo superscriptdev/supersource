@@ -345,9 +345,11 @@ that kind is a migration, not a declaration. A library needs no node for the kin
 
 ## Editing a source
 
-The CLI edits a source in two ways that make the same operations: `put` reads back text as `cat`
-prints it, and `edit` takes a JSON batch. Each operation goes through `Log.Do`, so either keeps
-node ids and the inverse data undo needs, and saves by appending when it can.
+The CLI edits a source with `put`, which reads back text as `cat` prints it and makes the
+operations the text means. Each operation goes through `Log.Do`, so it keeps node ids and the
+inverse data undo needs, and the save appends when it can. A tool that changes a source for its
+own reasons, as the engine's `rename` and `comments` do, makes its operations through
+`SourceChange` in the CLI's library, which opens, checks, saves and sends as `put` does.
 
 ### As text
 
@@ -398,80 +400,48 @@ node already in the source, by id, and the subtree under it becomes what the tex
   node for references elsewhere in the same text: `--about--> @name`.
 * A node in a restated subtree that the text leaves out is deleted, with everything under it.
   References to it are left dangling, as any deletion leaves them, and `put` says how many.
+* A line `...` among a node's children stands for the children the text leaves out, which stay
+  where they are. The lines before it go first and the lines after it go last, so a paragraph is
+  added to the end of a document of thousands in four lines:
+
+  ```text
+  doc  n0
+    ...
+    paragraph  "First draft"
+      --about--> n7
+  ```
+
+`put` knows the format's own kinds, so a reference into another source is written as `cat`
+prints one: a `dependency` with the source's address, `{source …, hash …} "locator"`, and an
+`external-ref` whose payload names the node there, `{node 42}`, with an `--of-->` reference to its
+dependency. Ordinary references then point at the external reference.
 
 Text that comes back as `cat` printed it is no change. A changed payload becomes the smallest
 splice that makes it, so changing one row splices that row's bytes. A `source` line that names a
-different source is refused, because its ids name that source's nodes. `--kinds`, `--dry-run` and
-`--expect-hash` work as they do for `edit`.
+different source is refused, because its ids name that source's nodes. Kinds and relations are
+named by their local name or, where two libraries share it, by `library-id/name`, as `cat` prints
+them. `--kinds <source.ss>` seeds names from another source, so the text can make a node of a
+kind the document has never held.
 
 ```sh
 dotnet run --project src/Supersource.Cli -c Release -- cat source.ss n1 > n1.txt
 dotnet run --project src/Supersource.Cli -c Release -- put source.ss n1.txt --dry-run
+dotnet run --project src/Supersource.Cli -c Release -- put source.ss n1.txt --expect-hash <sha256-from-preview>
 ```
-
-### As a JSON batch
-
-```sh
-dotnet run --project src/Supersource.Cli -c Release -- edit source.ss edits.json --dry-run
-dotnet run --project src/Supersource.Cli -c Release -- edit source.ss edits.json --expect-hash <sha256-from-preview>
-```
-
-The edits file is a nonempty JSON array, applied in order, each operation against the result of
-the ones before it:
-
-```json
-[
-  {"op":"insert","parent":"n0","kind":"paragraph","text":"First draft","as":"draft"},
-  {"op":"set-payload","node":"@draft","text":"Revised draft"}
-]
-```
-
-`as` gives an inserted node a handle for the rest of the batch: `@draft` works wherever a node id
-does, and the command reports the id it was given. Handles are nonempty and unique within a batch.
-
-### Patch fields
-
-Every operation needs `op`. Node ids are strings such as `"n4"` or `"4"`. Unknown or duplicate
-fields are refused.
-
-| `op` | required | optional |
-|---|---|---|
-| `insert` | `parent`, `kind` | `index`, `as`, `text` or `base64` |
-| `set-payload` | `node`, `text` or `base64` | — |
-| `splice` | `node`, `offset`, `remove`, `text` or `base64` | — |
-| `move` | `node`, `parent` | `index` |
-| `retype` | `node`, `kind` | — |
-| `delete` | `node` | — |
-| `connect` | `node`, `relation`, `target` | `index`, `text` or `base64` |
-| `disconnect` | `node`, `index` | — |
-| `extern` | `parent`, `source`, `node` | `locator`, `hash`, `index`, `as` |
-
-`text` is UTF-8 and needs a kind whose payload is text; `base64` gives exact bytes for any other
-format. An empty string clears a payload. Kinds and relations are named by an unambiguous local
-name or by `library-id/name`, as `node` and `kinds` print them; `--kinds <source.ss>` seeds names
-from another source, so a batch can use a kind the document has never held. Indexes are
-zero-based; insert and connect append by default; a move's index counts after the moved node is
-taken out. `disconnect` takes the reference index `node` prints in brackets. A `null` target
-makes an unbound reference whose optional text is its label. Splice offsets count bytes, and for
-text may not split a code point. Offsets are 64-bit.
-
-`extern` adds an external reference: its dependency under the root, when the source has none for
-that address yet, and then the reference and its `of` edge. Ordinary `connect` edges then point at
-the handle it registers.
 
 ### Validation and saving
 
-The CLI checks the source's structure before editing, applies the batch or the text in memory,
-then checks the result's structure and the payload and edge formats of the nodes it touched.
-Incomplete references are allowed. An invalid batch or text is discarded without saving, and
-`put` names the line it could not read.
+The CLI checks the source's structure before editing, applies the text in memory, then checks
+the result's structure and the payload and edge formats of the nodes it touched. Incomplete
+references are allowed. Text that does not read or check is discarded without saving, and `put`
+names the line it could not read.
 
 `--dry-run` goes through the same checks, prints the input's SHA-256 and the operations, and
 leaves the file alone. `--expect-hash` refuses the edit if the file's hash has changed since. The
 CLI also rechecks the file before saving in place with `SourceWrite.Replace`. These checks detect
 a stale input; they do not isolate concurrent writers.
 
-The root cannot be deleted or moved. Exit 1 means the batch or its result was refused; exit 3 a
+The root cannot be deleted or moved. Exit 1 means the text or its result was refused; exit 3 a
 hash mismatch or a refused save; exit 2 a corrupt input or an I/O error. A pre-existing
 `<file>.writing` sibling is preserved and refuses the save.
 
@@ -493,8 +463,9 @@ token is what a tool sends, in lower-case hexadecimal, and the expiry is in Unix
 server renews it every few seconds, and a lease past its expiry is ignored, so a server that stops
 holds the file for no longer than that.
 
-When `put`, `edit` or `superscript write` find a live lease, they connect to its port and ask for
-the source as it stands. The session answers its revision and the source as version 5 bytes,
+When `put`, `superscript write` or the engine's `rename` and `comments` find a live lease, they
+connect to its port and ask for the source as it stands. The session answers its revision and the
+source as version 5 bytes,
 whose next id starts a block of ids kept for this tool, so new nodes need no renumbering. The verb
 edits that source in memory as it would edit the file, runs the same checks, and sends the
 difference (`StructuralDiff`) as one journal entry, encoded as an appended save encodes it
@@ -722,7 +693,6 @@ dotnet run --project src/Supersource.Cli -c Release -- <verb> <file> [args]
 | `new <file> --root <kind>` | create a source with an identity and a root |
 | `declare <file> <kinds.json>` | add kinds and relations, making the source a kind library |
 | `put <file> <text>` | write text as `cat` prints it back into the source |
-| `edit <file> <edits.json>` | apply a checked batch |
 
 `--help` prints the full argument syntax. Node ids accept `n12` or `12`. `node` shows the selected
 node and its immediate children's ids, not their descendants.
@@ -743,9 +713,11 @@ composes). **A tool belongs to the layer that owns its concept.** This layer own
 schemas, references, dependencies, diff and merge, so it has no verb that knows what a function or
 a paragraph is, or what a name refers to.
 
-The same holds for MCP. `Mcp.Serve` speaks the protocol and each layer publishes a tool table over
-its own verbs, named for the layer that answers: `source.*` here, and a prefix of its own for each
-layer above. `Mcp.Check` refuses a malformed table.
+The same holds for MCP. Each layer publishes a tool table over its own verbs as `McpTool` and
+`McpParam` records, named for the layer that answers: `source.*` here, and a prefix of its own for
+each layer above. `Mcp.Check` refuses a malformed table, and `Mcp.Argv` turns a call's arguments
+into the verb's argv. The engine's `superscript mcp` speaks the protocol over every layer's table,
+so the protocol's JSON lives there and not in this layer.
 
 ## Layout
 

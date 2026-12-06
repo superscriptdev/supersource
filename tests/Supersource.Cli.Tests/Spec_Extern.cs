@@ -6,9 +6,10 @@ using Xunit;
 namespace Supersource.Cli.Tests;
 
 /// <summary>
-/// `extern`: a reference to a node in another source, authored as an edit rather than built.
-/// §5.1 gives a source an identity, so the reference survives the file moving; `deps` reads
-/// these nodes and resolution follows them.
+/// A reference to a node in another source, written as `cat` prints one: a `dependency` naming the
+/// source and an `external-ref` naming the node there, with `--of-->` to the dependency. §5.1 gives
+/// a source an identity, so the reference survives the file moving; `deps` reads these nodes and
+/// resolution follows them.
 /// </summary>
 public class Spec_Extern : IDisposable
 {
@@ -77,16 +78,40 @@ public class Spec_Extern : IDisposable
         return path;
     }
 
+    /// <summary>
+    /// The root's line as `cat` prints it, then <paramref name="lines"/> under it after the
+    /// children it has, which `...` keeps.
+    /// </summary>
+    static string Under(string file, string lines, string first = "")
+    {
+        Assert.Equal(0, Run(new[] { "cat", file, "n0" }, out string printed, out _));
+        foreach (string line in printed.Split('\n'))
+        {
+            string trimmed = line.TrimEnd('\r', ' ');
+            if (trimmed.EndsWith(" n0") && !trimmed.StartsWith(" ")) return trimmed + "\n" + first + "  ...\n" + lines;
+        }
+        throw new InvalidOperationException("cat printed no root line: " + printed);
+    }
+
+    /// <summary>An external reference to <paramref name="node"/>, named `@<paramref name="name"/>`, of the dependency `@lib`.</summary>
+    static string Reference(long node, string name = "far") =>
+        "  external-ref  {node " + node + "}  @" + name + "\n    --of--> @lib\n";
+
+    /// <summary>The dependency `@lib`, on <paramref name="source"/> at <paramref name="hash"/>, found at <paramref name="locator"/>.</summary>
+    static string Dependency(string hash = null, string locator = "", string source = Identity) =>
+        "  dependency  {source " + source + ", hash " + (hash ?? new string('0', 64)) + "} \""
+        + locator + "\"  @lib\n";
+
+    static int Put(string file, string lines, out string said, out string errors, string first = "") =>
+        Run(new[] { "put", file, "--text", Under(file, lines, first) }, out said, out errors);
+
     [Fact]
     public void An_authored_reference_resolves_against_its_target()
     {
         string target = Target();
         string importer = Importer();
 
-        Assert.Equal(0, Run(new[] { "edit", importer, Batch("ext.json",
-            $@"[{{""op"":""extern"",""parent"":""n0"",""index"":0,""source"":""{Identity}"",
-                 ""node"":0,""locator"":""lib.ss"",""as"":""lib_root""}}]") },
-            out _, out string errors));
+        Assert.Equal(0, Put(importer, Reference(0, "lib_root") + Dependency(locator: "lib.ss"), out _, out string errors));
         Assert.Equal("", errors);
 
         Assert.Equal(0, Run(new[] { "deps", importer, target }, out string said, out _));
@@ -94,36 +119,34 @@ public class Spec_Extern : IDisposable
         Assert.Contains("0 unresolved", said);
     }
 
-    static string Tool(string name, string arguments)
+    /// <summary>A tool of the format's table, called as an agent's call reaches it: its arguments become the verb's argv.</summary>
+    static string Tool(string name, params (string Name, string Value)[] arguments)
     {
-        string answer = Mcp.Answer(
-            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":"
-            + "{\"name\":\"" + name + "\",\"arguments\":" + arguments + "}}",
-            Mcp.Tools(), Program.Main);
-        System.Text.Json.JsonElement result =
-            System.Text.Json.JsonDocument.Parse(answer).RootElement.GetProperty("result");
-        Assert.False(result.GetProperty("isError").GetBoolean(),
-            result.GetProperty("content")[0].GetProperty("text").GetString());
-        return result.GetProperty("content")[0].GetProperty("text").GetString();
+        Assert.True(Mcp.Find(Mcp.Tools(), name, out McpTool tool));
+        string[] argv = Mcp.Argv(in tool, wanted =>
+        {
+            foreach (var (key, value) in arguments) if (key == wanted) return value;
+            return null;
+        }, out string why);
+        Assert.True(argv != null, why);
+        string said = Mcp.Call(Program.Main, argv, out bool ok);
+        Assert.True(ok, said);
+        return said;
     }
-
-    static string Json(string text) => System.Text.Json.JsonSerializer.Serialize(text);
 
     [Fact]
     public void The_deps_tool_resolves_against_the_libraries_it_is_given()
     {
         string target = Target();
         string importer = Importer();
-        Assert.Equal(0, Run(new[] { "edit", importer, Batch("ext.json",
-            $@"[{{""op"":""extern"",""parent"":""n0"",""index"":0,""source"":""{Identity}"",""node"":0}}]") },
-            out _, out _));
+        Assert.Equal(0, Put(importer, Reference(0) + Dependency(), out _, out _));
 
-        string said = Tool("source.deps", "{\"file\":" + Json(importer) + ",\"libs\":" + Json(target) + "}");
+        string said = Tool("source.deps", ("file", importer), ("libs", target));
         Assert.Contains("0 unresolved", said);
     }
 
     [Fact]
-    public void The_edit_tool_seeds_kinds_from_another_source()
+    public void The_put_tool_seeds_kinds_from_another_source()
     {
         string importer = Importer();
         string kinds = At("kinds.ss");
@@ -131,9 +154,7 @@ public class Spec_Extern : IDisposable
         Assert.Equal(0, Run(new[] { "declare", kinds, Batch("card.json",
             """{"kinds": [{"name": "card", "payload": "text"}]}""") }, out _, out _));
 
-        string edits = Batch("insert.json", """[{"op":"insert","parent":"n0","kind":"card","text":"seeded"}]""");
-        Tool("source.edit", "{\"file\":" + Json(importer) + ",\"edits\":" + Json(edits)
-            + ",\"kinds\":" + Json(kinds) + "}");
+        Tool("source.put", ("file", importer), ("text", Under(importer, "  card  \"seeded\"\n")), ("kinds", kinds));
 
         Assert.Equal(0, Run(new[] { "find", importer, "card" }, out string found, out _));
         Assert.Contains("seeded", found);
@@ -143,9 +164,7 @@ public class Spec_Extern : IDisposable
     public void An_unresolved_reference_is_named_in_the_formats_words()
     {
         string importer = Importer();
-        Run(new[] { "edit", importer, Batch("ext.json",
-            $@"[{{""op"":""extern"",""parent"":""n0"",""index"":0,""source"":""{Identity}"",""node"":0}}]") },
-            out _, out _);
+        Assert.Equal(0, Put(importer, Reference(0) + Dependency(), out _, out _));
 
         Assert.Equal(0, Run(new[] { "deps", importer }, out string said, out _));
         Assert.Contains("1 unresolved", said);
@@ -157,9 +176,7 @@ public class Spec_Extern : IDisposable
     {
         // §6: an unresolved reference is a valid source that says what is missing.
         string importer = Importer();
-        Run(new[] { "edit", importer, Batch("ext.json",
-            $@"[{{""op"":""extern"",""parent"":""n0"",""index"":0,""source"":""{Identity}"",""node"":0}}]") },
-            out _, out _);
+        Assert.Equal(0, Put(importer, Reference(0) + Dependency(), out _, out _));
 
         Assert.Equal(0, Run(new[] { "deps", importer }, out string said, out _));
         Assert.Contains("1 cross-source reference", said);
@@ -168,12 +185,10 @@ public class Spec_Extern : IDisposable
     [Fact]
     public void The_document_still_says_what_its_own_nodes_are()
     {
-        // The op widens the kind table, so the external-ref schema is embedded before the file
-        // saves (§4.5).
+        // `put` knows the format's own kinds, and the file embeds the schemas of the kinds its
+        // nodes use (§4.5).
         string importer = Importer();
-        Run(new[] { "edit", importer, Batch("ext.json",
-            $@"[{{""op"":""extern"",""parent"":""n0"",""index"":0,""source"":""{Identity}"",""node"":0}}]") },
-            out _, out _);
+        Assert.Equal(0, Put(importer, Reference(0) + Dependency(), out _, out _));
 
         Assert.Equal(0, Run(new[] { "stat", importer }, out string said, out _));
         Assert.Contains("uninterpretable  0", said);
@@ -188,13 +203,8 @@ public class Spec_Extern : IDisposable
         // Ordinary local edges point at these nodes: a reference across sources is drawn
         // exactly as one within a source.
         string importer = Importer();
-        string batch = Batch("ext.json",
-            $@"[{{""op"":""extern"",""parent"":""n0"",""index"":0,""source"":""{Identity}"",
-                  ""node"":0,""as"":""lib_root""}},
-                {{""op"":""connect"",""node"":""n0"",""relation"":""uses"",
-                  ""target"":""@lib_root"",""index"":0}}]");
-
-        Assert.Equal(0, Run(new[] { "edit", importer, batch }, out string said, out string errors));
+        Assert.Equal(0, Put(importer, Reference(0, "lib_root") + Dependency(), out string said, out string errors,
+            first: "  --uses--> @lib_root\n"));
         Assert.Equal("", errors);
         Assert.Contains("Connect", said);
 
@@ -208,9 +218,7 @@ public class Spec_Extern : IDisposable
         string importer = Importer();
         string good = new string('a', 64);
 
-        Assert.Equal(0, Run(new[] { "edit", importer, Batch("ok.json",
-            $@"[{{""op"":""extern"",""parent"":""n0"",""index"":0,""source"":""{Identity}"",
-                  ""node"":0,""hash"":""{good}""}}]") }, out _, out _));
+        Assert.Equal(0, Put(importer, Reference(0) + Dependency(hash: good), out _, out _));
 
         // The address is the dependency's, printed as the bytes it is.
         Assert.Equal(0, Run(new[] { "find", importer, "dependency" }, out string found, out _));
@@ -218,10 +226,10 @@ public class Spec_Extern : IDisposable
         Assert.Contains("source " + Identity, found);
 
         string other = Importer("other.ss");
-        Assert.Equal(1, Run(new[] { "edit", other, Batch("bad.json",
-            $@"[{{""op"":""extern"",""parent"":""n0"",""index"":0,""source"":""{Identity}"",
-                  ""node"":0,""hash"":""abc""}}]") }, out _, out string errors));
-        Assert.Contains("64 hex", errors);
+        byte[] before = File.ReadAllBytes(other);
+        Assert.Equal(1, Put(other, Reference(0) + Dependency(hash: new string('a', 62)), out _, out string errors));
+        Assert.Contains("64 hex digits", errors);
+        Assert.Equal(before, File.ReadAllBytes(other));
     }
 
     [Fact]
@@ -230,9 +238,7 @@ public class Spec_Extern : IDisposable
         // All zeroes is `SourceId.None`: legal for a source nobody points at (§5.1), and never
         // a target.
         string importer = Importer();
-        Assert.Equal(1, Run(new[] { "edit", importer, Batch("bad.json",
-            @"[{""op"":""extern"",""parent"":""n0"",""index"":0,
-                ""source"":""00000000000000000000000000000000"",""node"":0}]") },
+        Assert.Equal(1, Put(importer, Reference(0) + Dependency(source: new string('0', 32)),
             out _, out string errors));
         Assert.Contains("unminted", errors);
     }
@@ -241,9 +247,7 @@ public class Spec_Extern : IDisposable
     public void References_into_one_source_share_its_dependency()
     {
         string importer = Importer();
-        Assert.Equal(0, Run(new[] { "edit", importer, Batch("ext.json",
-            $@"[{{""op"":""extern"",""parent"":""n0"",""index"":0,""source"":""{Identity}"",""node"":0}},
-                {{""op"":""extern"",""parent"":""n0"",""index"":0,""source"":""{Identity}"",""node"":1}}]") },
+        Assert.Equal(0, Put(importer, Reference(0, "first") + Reference(1, "second") + Dependency(),
             out _, out string errors));
         Assert.Equal("", errors);
 
@@ -251,26 +255,5 @@ public class Spec_Extern : IDisposable
         Assert.Contains("1 node(s)", found);
         Assert.Equal(0, Run(new[] { "deps", importer }, out string said, out _));
         Assert.Contains("2 cross-source reference", said);
-    }
-
-    [Fact]
-    public void A_pin_label_is_not_part_of_a_reference()
-    {
-        // The hash says which version; a free-text label beside it could only disagree with it.
-        string importer = Importer();
-        Assert.Equal(1, Run(new[] { "edit", importer, Batch("bad.json",
-            $@"[{{""op"":""extern"",""parent"":""n0"",""index"":0,""source"":""{Identity}"",
-                  ""node"":0,""pin"":""2.1""}}]") }, out _, out string errors));
-        Assert.Contains("unknown field: pin", errors);
-    }
-
-    [Fact]
-    public void A_misspelled_field_is_refused()
-    {
-        string importer = Importer();
-        Assert.Equal(1, Run(new[] { "edit", importer, Batch("bad.json",
-            $@"[{{""op"":""extern"",""parent"":""n0"",""index"":0,""source"":""{Identity}"",
-                  ""nodee"":0}}]") }, out _, out string errors));
-        Assert.Contains("unknown field: nodee", errors);
     }
 }

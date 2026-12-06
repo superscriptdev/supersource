@@ -277,6 +277,106 @@ public class Spec_Put : IDisposable
     }
 
     [Fact]
+    public void A_line_of_dots_keeps_the_children_the_text_leaves_out()
+    {
+        var put = Put("doc   n0\n  ...\n  note  \"second\"\n    --about--> n2\n");
+        Assert.True(put.Code == 0, put.Error);
+        Assert.Contains("Insert  n4  in n0 at 3  note", put.Output);
+        Assert.DoesNotContain("Delete", put.Output);
+        Assert.Contains("saved 2 edit(s)", put.Output);
+
+        string now = Cat();
+        Assert.Contains("  blob  <200 bytes>   n3\n  note  \"second\"   n4\n    --about--> n2\n", now);
+        Assert.Contains("  table  {rows 2} [id, x, flag]   n1\n", now);
+    }
+
+    [Fact]
+    public void Lines_before_the_dots_go_first_and_lines_after_them_last()
+    {
+        var put = Put("doc   n0\n  blob  <200 bytes>   n3\n  ...\n  table  {rows 2} [id, x, flag]   n1\n"
+            + "    | 1, 1.5, true\n    | 2, -2.25, false\n");
+        Assert.True(put.Code == 0, put.Error);
+        Assert.DoesNotContain("Delete", put.Output);
+
+        string now = Cat();
+        int blob = now.IndexOf("   n3\n", StringComparison.Ordinal);
+        int note = now.IndexOf("   n2\n", StringComparison.Ordinal);
+        int table = now.IndexOf("   n1\n", StringComparison.Ordinal);
+        Assert.True(blob < note && note < table, now);
+        Assert.Contains("no change", Put("doc   n0\n  blob  <200 bytes>   n3\n  ...\n").Output);
+    }
+
+    [Fact]
+    public void A_paragraph_is_added_to_a_source_of_a_thousand_in_four_lines()
+    {
+        string many = Path.Combine(directory, "many.ss");
+        var file = SourceFile.Create();
+        SourceBuild.MintIdentity(ref file.Src);
+        var library = new SourceId(41, 43);
+        // No link uses `about` yet, so the source declares it itself, which keeps it named.
+        RelationId about = KindTable.InternRelation(ref file.Table, new QualifiedName(file.Src.Identity, "about"));
+        KindTable.DefineRelation(ref file.Table, about, PayloadFormat.None);
+        KindId doc = Kind(ref file, library, "doc", PayloadFormat.Text);
+        KindId paragraph = Kind(ref file, library, "paragraph", PayloadFormat.Text, about);
+        NodeId root = SourceBuild.AddRoot(ref file.Src, doc);
+        for (int i = 0; i < 1000; i++)
+        {
+            NodeId made = SourceBuild.AddChild(ref file.Src, root, paragraph);
+            SourceBuild.SetPayload(ref file.Src, made, Encoding.UTF8.GetBytes("paragraph " + i));
+        }
+        File.WriteAllBytes(many, SourceWrite.ToBytes(in file));
+
+        var put = Run("put", many, "--text", "doc  n0\n  ...\n  paragraph  \"First draft\"\n    --about--> n7\n");
+        Assert.True(put.Code == 0, put.Error);
+        Assert.Contains("Insert  n1001  in n0 at 1000  paragraph", put.Output);
+        Assert.Contains("saved 2 edit(s)", put.Output);
+        var cat = Run("cat", many, "n0");
+        Assert.Contains("  paragraph  \"paragraph 999\"   n1000\n  paragraph  \"First draft\"   n1001\n    --about--> n7\n",
+            cat.Output.Replace("\r\n", "\n"));
+    }
+
+    [Theory]
+    [InlineData("...\n", "line 1: `...` stands for children the text leaves out")]
+    [InlineData("doc   n0\n  ...\n  ...\n", "line 3: a node's children have one `...`")]
+    [InlineData("doc   n0\n  ...\n  note  \"new\"\n    ...\n", "line 3: a new node has no children for `...` to keep")]
+    public void Dots_stand_for_the_children_of_a_node_already_there(string text, string said)
+    {
+        byte[] before = File.ReadAllBytes(path);
+        var put = Put(text);
+        Assert.Equal(1, put.Code);
+        Assert.Contains(said, put.Error);
+        Assert.Equal(before, File.ReadAllBytes(path));
+    }
+
+    [Fact]
+    public void An_external_reference_is_written_as_cat_prints_one_without_a_kind_source()
+    {
+        const string other = "0000000000000000000000000000beef";
+        string hash = new string('0', 64);
+        var put = Put("doc   n0\n  ...\n"
+            + "  dependency  {source " + other + ", hash " + hash + "} \"lib.ss\"  @lib\n"
+            + "  external-ref  {node 5}  @far\n    --of--> @lib\n"
+            + "  note  \"see there\"\n    --about--> @far\n");
+        Assert.True(put.Code == 0, put.Error);
+
+        SourceFile file = SourceRead.FromFile(path);
+        try
+        {
+            Assert.True(ExternalKinds.TryDecode(in file.Src, new NodeId(5), out External far));
+            Assert.Equal(other, far.Source.ToString());
+            Assert.Equal(5, far.Node);
+            Assert.Equal("lib.ss", far.Locator);
+        }
+        finally
+        {
+            SourceFile.Close(ref file);
+        }
+        string now = Cat();
+        Assert.Contains("  external-ref  {node 5}   n5\n    --of--> n4\n", now);
+        Assert.Contains("no change", Put(now).Output);
+    }
+
+    [Fact]
     public void A_dry_run_reports_the_operations_and_writes_nothing()
     {
         byte[] before = File.ReadAllBytes(path);

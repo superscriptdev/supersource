@@ -15,9 +15,9 @@ namespace Supersource.Cli;
 /// with an id restates that node — its kind, its payload, its references, where it sits — and a
 /// line without one adds a node. A node under a restated one that the text leaves out is deleted.
 ///
-/// The change is made as the operations `edit` applies, through the log, so ids are kept and a
-/// payload that changed in one row is a splice of that row. Text that comes back as `cat` printed
-/// it is no change.
+/// The change is made as operations through the log (<see cref="SourceChange"/>), so ids are kept
+/// and a payload that changed in one row is a splice of that row. Text that comes back as `cat`
+/// printed it is no change.
 /// </summary>
 public static class Put
 {
@@ -53,30 +53,16 @@ public static class Put
         // Exactly one place the text comes from.
         if ((from == null) == (inline == null)) return Usage();
 
-        SourceFile file = default;
+        SourceChange change = null;
         SourceFile seed = default;
-        Supersource.Seam.SeamEdit seam = null;
         try
         {
             string text = inline ?? (from == "-" ? Console.In.ReadToEnd() : File.ReadAllText(from));
 
             // While a session holds the file, the text goes into the session's source and the
             // edits to the session, which writes the file when it saves.
-            string before = null;
-            if (Supersource.Seam.SeamEdit.Open(path, out seam, writes: expected == null))
-            {
-                if (expected != null)
-                    return Refuse("a session holds the file, and --expect-hash names the file's bytes, which are not what the session holds; cat it again and put without --expect-hash");
-                file = seam.Read();
-            }
-            else
-            {
-                before = ContentHash.OfFile(path).ToString();
-                if (expected != null && !string.Equals(before, expected, StringComparison.OrdinalIgnoreCase))
-                    return Refuse("file hash differs from --expect-hash; inspect the current file before retrying");
-                file = SourceRead.FromFile(path);
-            }
-            Edit.CheckStructure(in file);
+            change = SourceChange.Open("supersource put", path, expected);
+            ref SourceFile file = ref change.File;
 
             if (library != null)
             {
@@ -85,56 +71,29 @@ public static class Put
                 Declaring.Seed(ref file.Table, in seed.Table);
             }
 
+            // The format's own kinds, so an external reference is written as `cat` prints one.
+            // A save embeds the schema of a kind only where a node uses it.
+            ExternalKinds.Install(ref file.Table);
+
             List<GraphText.Entry> tops = GraphText.Read(text, in file);
             if (tops.Count == 0)
             {
                 throw new ArgumentException("the text restates no node; start from what `cat` prints");
             }
 
-            var state = new State();
+            var state = new State { Change = change };
             Check(tops, in file, state);
-            int danglingBefore = Dangling(in file.Src);
 
             Place(ref file, tops, state);
             for (int i = 0; i < state.All.Count; i++) Connect(ref file, state.All[i], state);
             Prune(ref file, state);
 
-            Edit.CheckStructure(in file);
-            Edit.CheckPayloads(in file, state.Touched);
-
-            if (seam == null && ContentHash.OfFile(path).ToString() != before)
-                return Refuse("file changed while reading the text; no save attempted");
-
-            Console.WriteLine("source " + file.Src.Identity);
-            Console.WriteLine(seam == null ? "input hash " + before : "session " + seam.Lease.Holder + ", at revision " + seam.Revision);
-            Console.Write(state.Report.ToString());
-
-            int danglingAfter = Dangling(in file.Src);
-            if (danglingAfter > danglingBefore)
-            {
-                Console.WriteLine((danglingAfter - danglingBefore)
-                    + " more node(s) now hold a reference to a deleted node; `missing` lists them");
-            }
-
-            if (state.Steps == 0)
-            {
-                Console.WriteLine("no change");
-                return 0;
-            }
-            if (dryRun)
-            {
-                Console.WriteLine("dry run: " + state.Steps + " edit(s) checked; " + (seam == null ? "file unchanged" : "nothing sent"));
-                return 0;
-            }
-            if (seam != null)
-            {
-                using (Supersource.Seam.SeamEdit.Says(why)) return Edit.Sent(seam, in file, "supersource put", state.Steps);
-            }
-            if (File.Exists(path + ".writing"))
-                return Refuse("a .writing sibling already exists; preserve it before retrying");
-            if (!SourceWrite.Replace(ref file, path, out string refusal)) return Refuse(refusal);
-            Console.WriteLine("saved " + state.Steps + " edit(s)");
-            return 0;
+            return change.Finish(Console.Out, Console.Error, dryRun, why);
+        }
+        catch (SourceChange.Refused refused)
+        {
+            Console.Error.WriteLine("put refused: " + refused.Message);
+            return 3;
         }
         catch (Exception error) when (error is ArgumentException || error is FormatException
             || error is InvalidOperationException || error is Supersource.Seam.SeamRefusal)
@@ -149,9 +108,8 @@ public static class Put
         }
         finally
         {
-            seam?.Dispose();
+            change?.Dispose();
             SourceFile.Close(ref seed);
-            SourceFile.Close(ref file);
         }
     }
 
@@ -163,15 +121,12 @@ public static class Put
         return 1;
     }
 
-    static int Refuse(string reason)
-    {
-        Console.Error.WriteLine("put refused: " + reason);
-        return 3;
-    }
-
     /// <summary>What a put has done so far, and what the text named.</summary>
     sealed class State
     {
+        /// <summary>The change the operations go into.</summary>
+        public SourceChange Change;
+
         /// <summary>Every entry, outermost first, each before what is under it.</summary>
         public readonly List<GraphText.Entry> All = new List<GraphText.Entry>();
 
@@ -180,9 +135,6 @@ public static class Put
 
         public readonly Dictionary<string, GraphText.Entry> Named = new Dictionary<string, GraphText.Entry>(StringComparer.Ordinal);
         public readonly Dictionary<NodeId, GraphText.Entry> Restated = new Dictionary<NodeId, GraphText.Entry>();
-        public readonly HashSet<NodeId> Touched = new HashSet<NodeId>();
-        public readonly StringBuilder Report = new StringBuilder();
-        public int Steps;
     }
 
     /// <summary>
@@ -227,6 +179,10 @@ public static class Put
                 if (entry.Payload == null)
                 {
                     throw Line(entry.Line, "a new node has no payload to keep; write it out");
+                }
+                if (entry.Kept >= 0)
+                {
+                    throw Line(entry.Line, "a new node has no children for `...` to keep");
                 }
             }
 
@@ -300,6 +256,8 @@ public static class Put
     /// Puts every node where the text says, outermost first: each parent's children in order,
     /// making the new ones, moving the ones that are elsewhere, and restating each. A parent is
     /// placed before its children, so a move never lands under a node that is about to move.
+    /// Under a `...`, the children before it go first and the ones after it last, and the
+    /// children the text leaves out stay between them.
     /// </summary>
     static void Place(ref SourceFile file, List<GraphText.Entry> tops, State state)
     {
@@ -316,40 +274,65 @@ public static class Put
         {
             GraphText.Entry parent = stack.Pop();
             NodeId under = state.Nodes[parent];
+            int first = parent.Kept < 0 ? parent.Children.Count : parent.Kept;
 
-            for (int i = 0; i < parent.Children.Count; i++)
+            for (int i = 0; i < first; i++) PlaceAt(ref file, parent.Children[i], under, i, state);
+
+            for (int i = first; i < parent.Children.Count; i++)
             {
-                GraphText.Entry child = parent.Children[i];
-                if (child.Id.IsNone)
+                // After every child but this one and the lines after it.
+                var later = new HashSet<NodeId>();
+                for (int j = i; j < parent.Children.Count; j++)
                 {
-                    Operation insert = default;
-                    insert.Kind = OpKind.Insert;
-                    insert.Parent = under;
-                    insert.Index = i;
-                    insert.NodeKind = child.Kind;
-                    insert.Value = child.Payload;
-                    NodeId made = Do(ref file, insert, state, child.Line,
-                        child.Handle == null ? null : "@" + child.Handle);
-                    state.Nodes[child] = made;
-                    continue;
+                    if (parent.Children[j].Id.IsSome) later.Add(parent.Children[j].Id);
                 }
-
-                state.Nodes[child] = child.Id;
-                if (SourceWalk.Parent(in file.Src, child.Id) != under
-                    || SourceWalk.IndexInParent(in file.Src, child.Id) != i)
+                ReadOnlySpan<long> children = SourceWalk.Children(in file.Src, under);
+                int end = 0;
+                for (int c = 0; c < children.Length; c++)
                 {
-                    Operation move = default;
-                    move.Kind = OpKind.Move;
-                    move.Node = child.Id;
-                    move.Parent = under;
-                    move.Index = i;
-                    Do(ref file, move, state, child.Line);
+                    if (!later.Contains(new NodeId(children[c]))) end = c + 1;
                 }
-                Restate(ref file, child, state);
+                PlaceAt(ref file, parent.Children[i], under, end, state);
             }
 
             for (int i = parent.Children.Count - 1; i >= 0; i--) stack.Push(parent.Children[i]);
         }
+    }
+
+    /// <summary>
+    /// Makes a new child at <paramref name="index"/>, or moves a restated one there unless it is
+    /// there already, then restates it. The index counts the children as they are now.
+    /// </summary>
+    static void PlaceAt(ref SourceFile file, GraphText.Entry child, NodeId under, int index, State state)
+    {
+        if (child.Id.IsNone)
+        {
+            Operation insert = default;
+            insert.Kind = OpKind.Insert;
+            insert.Parent = under;
+            insert.Index = index;
+            insert.NodeKind = child.Kind;
+            insert.Value = child.Payload;
+            NodeId made = Do(ref file, insert, state, child.Line,
+                child.Handle == null ? null : "@" + child.Handle);
+            state.Nodes[child] = made;
+            return;
+        }
+
+        state.Nodes[child] = child.Id;
+        bool here = SourceWalk.Parent(in file.Src, child.Id) == under;
+        int at = here ? SourceWalk.IndexInParent(in file.Src, child.Id) : -1;
+        if (at != index)
+        {
+            Operation move = default;
+            move.Kind = OpKind.Move;
+            move.Node = child.Id;
+            move.Parent = under;
+            // A move's index counts the children after the node has left them.
+            move.Index = here && at < index ? index - 1 : index;
+            Do(ref file, move, state, child.Line);
+        }
+        Restate(ref file, child, state);
     }
 
     /// <summary>A node's kind and payload, where they differ from what the text says.</summary>
@@ -456,7 +439,8 @@ public static class Put
 
     /// <summary>
     /// Deletes what the text leaves out: every child of a restated node past the ones the text
-    /// gives it. Refused when that would take a node the text restates with it.
+    /// gives it, unless a `...` keeps them. Refused when that would take a node the text restates
+    /// with it.
     /// </summary>
     static void Prune(ref SourceFile file, State state)
     {
@@ -464,6 +448,7 @@ public static class Put
         for (int i = 0; i < state.All.Count; i++)
         {
             GraphText.Entry entry = state.All[i];
+            if (entry.Kept >= 0) continue;
             ReadOnlySpan<long> children = SourceWalk.Children(in file.Src, state.Nodes[entry]);
             for (int c = entry.Children.Count; c < children.Length; c++) drop.Add(new NodeId(children[c]));
         }
@@ -491,32 +476,20 @@ public static class Put
         }
     }
 
-    static int Dangling(in Source src)
-    {
-        NodeId[] found = null;
-        return SourceWalk.Dangling(in src, ref found);
-    }
-
-    /// <summary>Applies one operation through the log and reports it, naming the line it came from when refused.</summary>
+    /// <summary>
+    /// Applies one operation to the change and reports it, naming the line it came from when
+    /// refused. <paramref name="file"/> is the change's source, which the operation changes.
+    /// </summary>
     static NodeId Do(ref SourceFile file, Operation op, State state, int line, string note = null)
     {
         try
         {
-            Log.Do(ref file.Log, ref file.Src, op);
+            return state.Change.Do(op, note);
         }
         catch (Exception error) when (error is ArgumentException || error is InvalidOperationException)
         {
             throw line > 0 ? Line(line, error.Message) : new ArgumentException(error.Message);
         }
-
-        Operation applied = file.Log.Entries[file.Log.At - 1].Op;
-        state.Steps++;
-        state.Touched.Add(applied.Node);
-        state.Report.Append(state.Steps).Append("  ").Append(applied.Kind).Append("  ").Append(applied.Node)
-            .Append(Program.Describe(in file, in applied));
-        if (note != null) state.Report.Append("  ").Append(note);
-        state.Report.AppendLine();
-        return applied.Node;
     }
 
     static ArgumentException Line(int line, string message)

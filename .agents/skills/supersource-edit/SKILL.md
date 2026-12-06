@@ -1,12 +1,12 @@
 ---
 name: supersource-edit
-description: Edit existing Supersource files by writing back the text the CLI's `cat` prints — nodes, payloads (tables included), containment and references — with a preview and a file-hash precondition. The JSON batch underneath remains for external references.
+description: Edit existing Supersource files by writing back the text the CLI's `cat` prints — nodes, payloads (tables included), containment, references and references into other sources — with a preview and a file-hash precondition.
 ---
 
 # Edit Supersource files
 
 Read a source as text with `cat`, change the text, and write it back with `put`. The change
-becomes the logged operations a JSON batch would make, so node identities are kept. Run from the
+becomes logged operations, so node identities are kept. Run from the
 Supersource repository containing `Supersource.slnx` with .NET 10:
 
 ```sh
@@ -53,6 +53,25 @@ columns are on its line, and its rows are under it in column order. References a
 - **Delete a node**: leave its line out. Everything under it goes too, and references to it
   dangle; `put` reports how many.
 - **Keep a large payload as it is**: leave `<N bytes>` as printed.
+- **Leave most children out**: a line `...` among a node's children keeps the children the text
+  leaves out where they are. Lines before it go first and lines after it go last, so a paragraph
+  is added at the end of a long document in four lines:
+
+  ```text
+  doc  n0
+    ...
+    paragraph  "First draft"
+      --about--> n7
+  ```
+- **Refer to a node in another source**: write a `dependency` with the source's address and an
+  `external-ref` naming the node there, as `cat` prints them, and point ordinary references at the
+  external reference. One dependency serves every reference into that source.
+
+  ```text
+    dependency  {source 0000000000000000000000000000beef, hash 0000000000000000000000000000000000000000000000000000000000000000} "lib.ss"  @lib
+    external-ref  {node 5}  @far
+      --of--> @lib
+  ```
 
 The outermost line must name a node already there, by id, and the text restates its whole
 subtree. Do not copy ids between lines or predict a new node's id. A reference to a deleted node
@@ -77,20 +96,13 @@ additional approval step. Applying writes the source in place. An existing `<fil
 sibling causes a refusal; preserve it rather than deleting it to make a retry succeed. After
 saving, `cat` the changed subtree again, and use `validate` and `rules` as appropriate.
 
-## The JSON batch
-
-`edit <file> <edits.json>` applies the same operations as a JSON array: `insert`, `set-payload`,
-`splice`, `move`, `retype`, `delete`, `connect`, `disconnect` and `extern`, with `text` or
-`base64` payloads and `as` handles. Use it for what text cannot say, chiefly `extern`, which adds
-a reference into another source together with its dependency. The fields are in
-[DOCS.md](../../../DOCS.md#patch-fields).
-
 ## Supported scope
 
-- Schemas are stored in their own section, not in the graph, so neither command touches them;
-  use `declare` to add kinds. Kinds for new nodes need schemas in the file or `--kinds`.
+- Schemas are stored in their own section, not in the graph, so `put` does not touch them; use
+  `declare` to add kinds. Kinds for new nodes need schemas in the file or `--kinds`, apart from
+  the format's own `dependency` and `external-ref`, which `put` always knows.
 - The root cannot be deleted or moved. The CLI does not run generators or infer application
   policy, and edits do not update derived content or domain-specific constraints.
-- Exit 1 means the text or batch was refused, exit 3 a hash mismatch or refused save, exit 2 an
+- Exit 1 means the text was refused, exit 3 a hash mismatch or refused save, exit 2 an
   I/O failure; after exit 2, inspect the file before retrying, since an I/O failure during saving
   does not imply that nothing was written.

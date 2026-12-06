@@ -1,8 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Text;
-using System.Text.Json;
 
 namespace Supersource.Cli;
 
@@ -109,95 +107,21 @@ public struct McpTool
 }
 
 /// <summary>
-/// Speak MCP on stdio over a CLI's own verbs.
+/// A CLI's own verbs as tools an agent may call, and the argv a call becomes.
 ///
 /// The verbs are the tools. Nothing here knows what a verb does: a tool is a name, a verb and an
 /// ordered parameter list, and the answer is whatever the CLI printed. A verb becomes callable
-/// by gaining a table row.
+/// by gaining a table row. The engine's `superscript mcp` speaks the protocol over these tables,
+/// and its JSON stays there.
 ///
-/// Nothing may write to stdout while a verb runs. This speaks JSON-RPC over it, so a verb's own
-/// output there is a protocol error rather than noise; <see cref="Call"/> redirects both streams
-/// for the duration and hands back what it caught.
+/// Nothing may write to stdout while a verb runs. The server speaks JSON-RPC over it, so a verb's
+/// own output there is a protocol error rather than noise; <see cref="Call"/> redirects both
+/// streams for the duration and hands back what it caught.
 /// </summary>
 public static class Mcp
 {
-    const string Protocol = "2024-11-05";
-
     /// <summary>The name the client gave when it connected, or null before it has.</summary>
     public static string Client;
-
-    /// <summary>
-    /// Read requests from stdin and answer on stdout, until the stream ends. Line-delimited
-    /// JSON rather than the header framing.
-    /// </summary>
-    public static int Serve(McpTool[] tools, Func<string[], int> run, string name = "supersource")
-    {
-        string line;
-        while ((line = Console.In.ReadLine()) != null)
-        {
-            // A client whose writer opens with a byte-order mark sends one before the first request.
-            line = line.TrimStart('﻿');
-            if (line.Trim().Length == 0) continue;
-
-            string answer = Answer(line, tools, run, name);
-            if (answer != null)
-            {
-                Console.Out.WriteLine(answer);
-                Console.Out.Flush();
-            }
-        }
-
-        return 0;
-    }
-
-    /// <summary>
-    /// One request, one answer — or null for a notification, which is answered with silence.
-    /// </summary>
-    public static string Answer(
-        string request, McpTool[] tools, Func<string[], int> run, string name = "supersource")
-    {
-        JsonDocument parsed;
-        try
-        {
-            parsed = JsonDocument.Parse(request);
-        }
-        catch (JsonException)
-        {
-            return Error(null, -32700, "not JSON");
-        }
-
-        using (parsed)
-        {
-            JsonElement root = parsed.RootElement;
-            bool hasId = root.TryGetProperty("id", out JsonElement idElement);
-            string id = hasId ? idElement.GetRawText() : null;
-
-            if (!root.TryGetProperty("method", out JsonElement methodElement))
-            {
-                return Error(id, -32600, "no method");
-            }
-
-            // A notification has no id and wants no answer; `notifications/initialized`
-            // arrives on every connection.
-            if (!hasId) return null;
-
-            switch (methodElement.GetString())
-            {
-                case "initialize":
-                    // The client's name, which a write through an open session goes under.
-                    if (root.TryGetProperty("params", out JsonElement init) && init.ValueKind == JsonValueKind.Object
-                        && init.TryGetProperty("clientInfo", out JsonElement info) && info.ValueKind == JsonValueKind.Object
-                        && info.TryGetProperty("name", out JsonElement client) && client.ValueKind == JsonValueKind.String)
-                        Client = client.GetString();
-                    return Initialize(id, name);
-                case "tools/list": return ToolList(id, tools);
-                case "tools/call": return ToolCall(id, root, tools, run);
-                case "ping": return "{\"jsonrpc\":\"2.0\",\"id\":" + id + ",\"result\":{}}";
-                default:
-                    return Error(id, -32601, "no such method: " + methodElement.GetString());
-            }
-        }
-    }
 
     /// <summary>The tool with this name, or false.</summary>
     public static bool Find(McpTool[] tools, string name, out McpTool found)
@@ -213,12 +137,14 @@ public static class Mcp
 
     /// <summary>
     /// The argv a call becomes, or null with the reason when the arguments do not fit.
+    /// <paramref name="argument"/> gives each argument's value as text, `true` or `false` for a
+    /// switch, and null when the call leaves it out.
     ///
     /// Positionals are appended in declaration order, and a missing required one is an error
     /// rather than a gap to skip. An optional positional is only valid as the last one, which
     /// <see cref="Check"/> enforces.
     /// </summary>
-    public static string[] Argv(in McpTool tool, Func<string, JsonElement?> argument, out string why)
+    public static string[] Argv(in McpTool tool, Func<string, string> argument, out string why)
     {
         why = null;
         var argv = new List<string>(tool.Verb);
@@ -227,9 +153,9 @@ public static class Mcp
         for (int i = 0; i < tool.Takes.Length; i++)
         {
             McpParam take = tool.Takes[i];
-            JsonElement? given = argument(take.Name);
+            string value = argument(take.Name);
 
-            if (given == null)
+            if (value == null)
             {
                 if (take.Required)
                 {
@@ -243,8 +169,8 @@ public static class Mcp
             if (take.Boolean)
             {
                 // Present and false is absent: `{"check": false}` appends no flag.
-                if (given.Value.ValueKind == JsonValueKind.False) continue;
-                if (given.Value.ValueKind != JsonValueKind.True)
+                if (value == "false") continue;
+                if (value != "true")
                 {
                     why = take.Name + " is a flag; pass true or false";
                     return null;
@@ -254,11 +180,7 @@ public static class Mcp
                 continue;
             }
 
-            string value = given.Value.ValueKind == JsonValueKind.String
-                ? given.Value.GetString()
-                : given.Value.GetRawText();
-
-            if (string.IsNullOrEmpty(value))
+            if (value.Length == 0)
             {
                 why = take.Name + " is empty";
                 return null;
@@ -362,142 +284,6 @@ public static class Mcp
         return said.Length == 0 ? (ok ? "done" : "failed") : said;
     }
 
-    static string Initialize(string id, string name)
-    {
-        var into = new StringBuilder();
-        into.Append("{\"jsonrpc\":\"2.0\",\"id\":").Append(id);
-        into.Append(",\"result\":{\"protocolVersion\":\"").Append(Protocol).Append('"');
-        into.Append(",\"capabilities\":{\"tools\":{}}");
-        into.Append(",\"serverInfo\":{\"name\":").Append(Quote(name)).Append(",\"version\":\"1\"}}}");
-        return into.ToString();
-    }
-
-    static string ToolList(string id, McpTool[] tools)
-    {
-        var into = new StringBuilder();
-        into.Append("{\"jsonrpc\":\"2.0\",\"id\":").Append(id).Append(",\"result\":{\"tools\":[");
-
-        for (int i = 0; i < tools.Length; i++)
-        {
-            if (i != 0) into.Append(',');
-            McpTool tool = tools[i];
-
-            into.Append("{\"name\":").Append(Quote(tool.Name));
-            into.Append(",\"description\":").Append(Quote(
-                tool.About + (tool.Writes ? " Writes a file." : "")));
-            into.Append(",\"inputSchema\":{\"type\":\"object\",\"properties\":{");
-
-            var required = new List<string>();
-            for (int t = 0; t < tool.Takes.Length; t++)
-            {
-                McpParam take = tool.Takes[t];
-                if (t != 0) into.Append(',');
-                into.Append(Quote(take.Name)).Append(":{\"type\":")
-                    .Append(take.Boolean ? "\"boolean\"" : "\"string\"")
-                    .Append(",\"description\":").Append(Quote(take.About)).Append('}');
-                if (take.Required) required.Add(take.Name);
-            }
-
-            into.Append("},\"required\":[");
-            for (int r = 0; r < required.Count; r++)
-            {
-                if (r != 0) into.Append(',');
-                into.Append(Quote(required[r]));
-            }
-
-            into.Append("]}}");
-        }
-
-        into.Append("]}}");
-        return into.ToString();
-    }
-
-    static string ToolCall(string id, JsonElement root, McpTool[] tools, Func<string[], int> run)
-    {
-        if (!root.TryGetProperty("params", out JsonElement parameters))
-        {
-            return Error(id, -32602, "no params");
-        }
-
-        if (!parameters.TryGetProperty("name", out JsonElement nameElement))
-        {
-            return Error(id, -32602, "no tool name");
-        }
-
-        if (!Find(tools, nameElement.GetString(), out McpTool tool))
-        {
-            return Error(id, -32602, "no such tool: " + nameElement.GetString());
-        }
-
-        bool hasArguments = parameters.TryGetProperty("arguments", out JsonElement arguments);
-        JsonElement captured = arguments;
-
-        string[] argv = Argv(in tool, name =>
-        {
-            if (!hasArguments || !captured.TryGetProperty(name, out JsonElement value))
-            {
-                return null;
-            }
-
-            return value.ValueKind == JsonValueKind.Null ? null : (JsonElement?)value;
-        }, out string why);
-
-        // A bad call is reported as a result rather than a transport error: something the
-        // agent can read and correct.
-        if (argv == null) return Content(id, why, true);
-
-        string said = Call(run, argv, out bool ok);
-        return Content(id, said, !ok);
-    }
-
-    /// <summary>
-    /// An answer, as text. A verb that refused is reported with `isError` rather than as a
-    /// failed call, so the refusal itself reaches the agent.
-    /// </summary>
-    static string Content(string id, string text, bool bad)
-    {
-        var into = new StringBuilder();
-        into.Append("{\"jsonrpc\":\"2.0\",\"id\":").Append(id);
-        into.Append(",\"result\":{\"content\":[{\"type\":\"text\",\"text\":");
-        into.Append(Quote(text));
-        into.Append("}],\"isError\":").Append(bad ? "true" : "false").Append("}}");
-        return into.ToString();
-    }
-
-    static string Error(string id, int code, string message)
-    {
-        var into = new StringBuilder();
-        into.Append("{\"jsonrpc\":\"2.0\",\"id\":").Append(id ?? "null");
-        into.Append(",\"error\":{\"code\":").Append(code);
-        into.Append(",\"message\":").Append(Quote(message)).Append("}}");
-        return into.ToString();
-    }
-
-    static string Quote(string text)
-    {
-        var into = new StringBuilder("\"");
-        string body = text ?? string.Empty;
-
-        for (int i = 0; i < body.Length; i++)
-        {
-            char c = body[i];
-            switch (c)
-            {
-                case '"': into.Append("\\\""); break;
-                case '\\': into.Append("\\\\"); break;
-                case '\n': into.Append("\\n"); break;
-                case '\r': into.Append("\\r"); break;
-                case '\t': into.Append("\\t"); break;
-                default:
-                    if (c < 0x20) into.Append("\\u").Append(((int)c).ToString("x4"));
-                    else into.Append(c);
-                    break;
-            }
-        }
-
-        return into.Append('"').ToString();
-    }
-
     // ---- the format's own tools ---------------------------------------------------------
 
     /// <summary>
@@ -571,26 +357,15 @@ public static class Mcp
                 + "subtree under it becomes what the text says: a line with an id restates that "
                 + "node (kind, payload, rows, references, place), a line without one adds a node "
                 + "(`@name` at its end lets a reference point at it), and a node the text leaves "
-                + "out of a restated subtree is deleted. Unchanged text is no change; a changed row "
-                + "is a splice of that row.",
+                + "out of a restated subtree is deleted. A line `...` among a node's children keeps "
+                + "the children the text leaves out where they are: lines before it go first and "
+                + "lines after it last. External references are written as source.cat prints them, "
+                + "a `dependency` and an `external-ref` with `--of-->` to it. Unchanged text is no "
+                + "change; a changed row is a splice of that row.",
                 new[] { "put" }, file,
                 text,
                 McpParam.Option("kinds", "a source whose embedded schemas to seed kind names from"),
                 McpParam.Switch("dry-run", "report the operations and write nothing"),
-                McpParam.Option("expect-hash", "refuse unless the file's sha256 matches"),
-                McpParam.Option("why", "a line saying why, which a live project keeps with the change in its history"),
-                McpParam.Option("branch", "a branch of a live project to work in, made by its first write; `live` for the live state. Without it everyone works live, agents too")),
-
-            McpTool.Write("source.edit",
-                "Apply a checked batch of structural edits: insert, set-payload, splice, "
-                + "move, retype, delete, connect, disconnect, extern. Checks structure, and the "
-                + "payload and edge formats of the nodes it touches; it knows nothing of what a "
-                + "kind means. source.put is the same change written as text; this is the form "
-                + "underneath it, for an edit text cannot say, such as extern.",
-                new[] { "edit" }, file,
-                McpParam.At("edits", "path to a JSON array of edit operations"),
-                McpParam.Option("kinds", "a source whose embedded schemas to seed kind names from"),
-                McpParam.Switch("dry-run", "check the batch and write nothing"),
                 McpParam.Option("expect-hash", "refuse unless the file's sha256 matches"),
                 McpParam.Option("why", "a line saying why, which a live project keeps with the change in its history"),
                 McpParam.Option("branch", "a branch of a live project to work in, made by its first write; `live` for the live state. Without it everyone works live, agents too")),

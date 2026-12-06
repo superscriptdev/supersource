@@ -26,7 +26,7 @@ public static class Program
     {
         "roundtrip", "cat", "stat", "validate", "rules", "missing", "refs",
         "sections", "upgrade", "diff", "merge", "kinds", "verify",
-        "find", "node", "deps", "edit", "put", "new", "declare",
+        "find", "node", "deps", "put", "new", "declare",
     };
 
     public static int Main(string[] args)
@@ -124,7 +124,6 @@ public static class Program
             case "roundtrip": code = RoundTrip(Arg(args, 1)); return true;
             case "cat":       code = Cat(args); return true;
             case "node":      code = InspectNode(args); return true;
-            case "edit":      code = Edit.Run(args); return true;
             case "put":       code = Put.Run(args); return true;
             case "new":       code = Declaring.New(args); return true;
             case "declare":   code = Declaring.Declare(args); return true;
@@ -164,7 +163,6 @@ public static class Program
         w.WriteLine("  new <out.ss> --root <kind> [--label t] [--kinds <source.ss>] [--identity mint|<hex>] [--force]  create a source");
         w.WriteLine("  declare <library.ss> <declaration.json> [--dry-run]  declare this library's kinds and relations");
         w.WriteLine("  put <file> (<text> | - | --text t) [--kinds <source.ss>] [--dry-run] [--expect-hash <sha256>] [--why <line>]  write text as cat prints it back; --why: a line saying why, which a live project keeps with the change");
-        w.WriteLine("  edit <file> <edits.json> [--kinds <source.ss>] [--dry-run] [--expect-hash <sha256>] [--why <line>]  apply a checked batch");
         w.WriteLine("  --help                              show usage");
         w.WriteLine("  cat <file> [n]                       print the graph, or the subtree under n, as put reads it");
         w.WriteLine("  node <file> <n>                      inspect one node, its children and references");

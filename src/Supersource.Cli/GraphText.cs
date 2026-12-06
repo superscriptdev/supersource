@@ -478,6 +478,13 @@ public static class GraphText
         public readonly List<Edge> Edges = new List<Edge>();
         public readonly List<Entry> Children = new List<Entry>();
 
+        /// <summary>
+        /// How many of <see cref="Children"/> come before a `...` line, or -1 for none. `...` stands
+        /// for the children the text leaves out, which stay where they are: the children before it
+        /// go first and the ones after it last.
+        /// </summary>
+        public int Kept = -1;
+
         /// <summary>For a `many` payload: rows still to come, after the header already read.</summary>
         internal MemoryStream Rows;
         internal bool TakesRows;
@@ -547,6 +554,12 @@ public static class GraphText
                     if (owner == null) throw new FormatException("a reference belongs under the node it leaves from");
                     owner.Edges.Add(ReadEdge(body, in file, number));
                 }
+                else if (body == "...")
+                {
+                    if (owner == null) throw new FormatException("`...` stands for children the text leaves out, under the node they belong to");
+                    if (owner.Kept >= 0) throw new FormatException("a node's children have one `...`");
+                    owner.Kept = owner.Children.Count;
+                }
                 else
                 {
                     Entry entry = ReadNode(body, in file);
@@ -611,13 +624,47 @@ public static class GraphText
         entry.Rows = null;
     }
 
+    /// <summary>
+    /// A kind by its local name or as `library-id/name`. A line may restate a node whose kind the
+    /// file carries no schema for; making a node of one still needs the schema.
+    /// </summary>
+    static KindId FindKind(in SourceFile file, string name)
+    {
+        int found = -1;
+        for (int i = 0; i < file.Table.KindCount; i++)
+        {
+            if (!Matches(KindTable.NameOf(in file.Table, new KindId(i)), name)) continue;
+            if (found >= 0) throw new ArgumentException("ambiguous kind; use library-id/name: " + name);
+            found = i;
+        }
+        if (found < 0) throw new ArgumentException("unknown kind: " + name + "; --kinds names a source to take kinds from");
+        return new KindId(found);
+    }
+
+    /// <summary>A relation by its local name or as `library-id/name`.</summary>
+    static RelationId FindRelation(in SourceFile file, string name)
+    {
+        int found = -1;
+        for (int i = 0; i < file.Table.RelationCount; i++)
+        {
+            if (!Matches(KindTable.RelationNameOf(in file.Table, new RelationId(i)), name)) continue;
+            if (found >= 0) throw new ArgumentException("ambiguous relation; use library-id/name: " + name);
+            found = i;
+        }
+        if (found < 0) throw new ArgumentException("unknown relation: " + name);
+        return new RelationId(found);
+    }
+
+    static bool Matches(QualifiedName name, string requested)
+        => !name.IsNone && (name.Name == requested || name.ToString() == requested);
+
     static Entry ReadNode(string body, in SourceFile file)
     {
         var at = new Cursor(body);
         var entry = new Entry();
 
         string name = at.Word();
-        entry.Kind = Edit.FindKind(in file, name, requireSchema: false);
+        entry.Kind = FindKind(in file, name);
         at.Space();
         at.Take("[no schema]");
 
@@ -865,7 +912,7 @@ public static class GraphText
 
         string name = at.RelationWord();
         if (name.Length == 0) throw new FormatException("a reference names its relation: `--about--> n12`");
-        edge.Relation = Edit.FindRelation(in file, name);
+        edge.Relation = FindRelation(in file, name);
         PayloadFormat format = KindTable.RelationSchemaOf(in file.Table, edge.Relation).Payload;
 
         at.Space();

@@ -139,25 +139,21 @@ public class Spec_Cli : IDisposable
     }
 
     [Fact]
-    public void Edit_batch_preserves_identity_and_saves_the_resulting_state()
+    public void Put_preserves_identity_and_saves_the_resulting_state()
     {
         var before = SourceRead.FromBytes(original);
         long inserted = before.Src.NodeCount;
-        string patch = WritePatch("""
-            [
-              {"op":"insert","parent":"n0","kind":"item","text":"new node","as":"new"},
-              {"op":"set-payload","node":"n1","text":"café"},
-              {"op":"splice","node":"n1","offset":3,"remove":2,"text":"e"},
-              {"op":"set-payload","node":"n0","text":"renamed root"},
-              {"op":"move","node":"n1","parent":"@new","index":0},
-              {"op":"connect","node":"@new","relation":"about","target":"n0"},
-              {"op":"connect","node":"@new","relation":"about","target":"n1"},
-              {"op":"disconnect","node":"n0","index":0},
-              {"op":"delete","node":"n1"}
-            ]
-            """);
-        var result = Run("edit", path, patch, "--expect-hash", ContentHash.Of(original).ToString());
+        // The root renamed and its reference dropped, a new node referring to the root and to n1,
+        // and n1 left out, so deleted, its reference left dangling.
+        string text = """
+            item  "renamed root"   n0
+              item  "new node"
+                --about--> n0
+                --about--> n1
+            """;
+        var result = Run("put", path, "--text", text, "--expect-hash", ContentHash.Of(original).ToString());
         Assert.True(result.Code == 0, result.Error);
+        Assert.Contains("1 more node(s) now hold a reference to a deleted node", result.Output);
         var after = SourceRead.FromFile(path);
         try
         {
@@ -165,7 +161,7 @@ public class Spec_Cli : IDisposable
             Assert.Equal(before.Src.Root, after.Src.Root);
             Assert.Equal(inserted + 1, after.Src.NodeCount);
             Assert.Equal("renamed root", Encoding.UTF8.GetString(SourceWalk.Payload(in after.Src, new NodeId(0))));
-            // n1 was edited, moved and then deleted: what is left is the id, and nothing else.
+            // n1 was deleted: what is left is the id, and nothing else.
             Assert.False(after.Src.IsLive(new NodeId(1)));
             Assert.Equal(0, SourceWalk.Payload(in after.Src, new NodeId(1)).Length);
             Assert.Equal(new NodeId(0), after.Src.Nodes[inserted].Parent);
@@ -178,8 +174,7 @@ public class Spec_Cli : IDisposable
         }
         finally { SourceFile.Close(ref after); }
         // A second saved edit lands on the same source.
-        patch = WritePatch("""[{"op":"set-payload","node":"n0","text":"second save"}]""");
-        Assert.Equal(0, Run("edit", path, patch).Code);
+        Assert.Equal(0, Put("item  \"second save\"   n0\n  ...\n").Code);
         after = SourceRead.FromFile(path);
         try
         {
@@ -190,62 +185,47 @@ public class Spec_Cli : IDisposable
     }
 
     [Fact]
-    public void Dry_run_checks_the_batch_without_changing_any_source_bytes()
+    public void Dry_run_checks_the_text_without_changing_any_source_bytes()
     {
-        string patch = WritePatch("""[{"op":"insert","parent":"n0","kind":"item","as":"new","text":"preview"}]""");
-        var result = Run("edit", path, patch, "--dry-run");
+        var result = Run("put", path, "--dry-run", "--text", Sample + "  item  \"preview\"  @new\n");
         Assert.True(result.Code == 0, result.Error);
         Assert.Contains("@new", result.Output);
         Assert.Contains(ContentHash.Of(original).ToString(), result.Output);
         Assert.Equal(original, File.ReadAllBytes(path));
-        Assert.Equal(2, Directory.GetFiles(directory).Length);
+        Assert.Single(Directory.GetFiles(directory));
     }
 
     [Fact]
     public void Stale_expected_hash_refuses_the_edit()
     {
-        string patch = WritePatch("""[{"op":"set-payload","node":"n0","text":"changed"}]""");
-        Assert.Equal(3, Run("edit", path, patch, "--expect-hash", new string('0', 64)).Code);
+        var result = Run("put", path, "--text", Sample.Replace("root payload", "changed"), "--expect-hash", new string('0', 64));
+        Assert.Equal(3, result.Code);
         Assert.Equal(original, File.ReadAllBytes(path));
     }
+
+    /// <summary>The sample as `cat` prints it, without its preamble.</summary>
+    const string Sample = "item  \"root payload\"   n0\n  --about--> n1\n  item  \"child payload\"   n1\n";
 
     [Theory]
-    [InlineData("{\"op\":\"move\",\"node\":\"n1\",\"parent\":\"n1\"}")]
-    [InlineData("{\"op\":\"delete\",\"node\":\"n0\"}")]
-    [InlineData("{\"op\":\"disconnect\",\"node\":\"n0\",\"index\":99}")]
-    [InlineData("{\"op\":\"set-payload\",\"node\":\"n99\",\"text\":\"x\"}")]
-    [InlineData("{\"op\":\"insert\",\"parent\":\"n0\",\"kind\":\"unknown\"}")]
-    [InlineData("{\"op\":\"set-payload\",\"node\":\"n1\",\"base64\":\"/w==\"}")]
-    [InlineData("{\"op\":\"set-payload\",\"node\":\"n1\",\"text\":\"x\",\"base64\":\"eA==\"}")]
-    [InlineData("{\"op\":\"delete\",\"node\":\"n1\",\"node\":\"n0\"}")]
-    [InlineData("{\"op\":\"rename\",\"node\":\"n1\",\"text\":\"x\",\"typo\":true}")]
-    [InlineData("{\"op\":\"insert\",\"parent\":\"n0\",\"kind\":\"item\",\"index\":999}")]
-    public void Rejected_later_edit_discards_the_entire_batch(string invalid)
+    [InlineData("  unknown  \"x\"\n", "unknown kind: unknown")]
+    [InlineData("  item  \"x\"   n99\n", "there is no node n99")]
+    [InlineData("  item  \"again\"   n1\n", "n1 is already on line 3")]
+    [InlineData("  item  \"x\"  @a\n  item  \"y\"  @a\n", "@a already names the node on line 4")]
+    [InlineData("  item  \"x\"\n    --about--> @nowhere\n", "no new node is called @nowhere")]
+    [InlineData("  item  \"x\"\n    --about--> n99\n", "there is no node n99")]
+    public void A_mistake_after_a_change_discards_the_whole_text(string mistake, string said)
     {
-        string patch = WritePatch("[{\"op\":\"rename\",\"node\":\"n0\",\"text\":\"would change\"}," + invalid + "]");
-        var result = Run("edit", path, patch);
+        var result = Put(Sample.Replace("root payload", "would change") + mistake);
         Assert.Equal(1, result.Code);
-        Assert.NotEmpty(result.Error);
+        Assert.Contains(said, result.Error);
         Assert.Equal(original, File.ReadAllBytes(path));
-        Assert.Equal(2, Directory.GetFiles(directory).Length);
-    }
-
-    [Fact]
-    public void Splice_cannot_split_a_utf8_character()
-    {
-        string patch = WritePatch("""
-            [{"op":"set-payload","node":"n1","text":"café"},
-             {"op":"splice","node":"n1","offset":4,"remove":1,"text":"x"}]
-            """);
-        Assert.Equal(1, Run("edit", path, patch).Code);
-        Assert.Equal(original, File.ReadAllBytes(path));
+        Assert.Single(Directory.GetFiles(directory));
     }
 
     [Fact]
     public void Unbound_reference_label_survives_save()
     {
-        string patch = WritePatch("""[{"op":"connect","node":"n1","relation":"about","target":null,"text":"missing"}]""");
-        var result = Run("edit", path, patch);
+        var result = Put(Sample + "    --about--> unbound \"missing\"\n");
         Assert.True(result.Code == 0, result.Error);
         var after = SourceRead.FromFile(path);
         try
@@ -258,11 +238,10 @@ public class Spec_Cli : IDisposable
     }
 
     [Fact]
-    public void Unsupported_flags_and_schema_edits_do_not_save()
+    public void Unsupported_flags_and_missing_nodes_do_not_save()
     {
-        string patch = WritePatch("""[{"op":"delete","node":"n2"}]""");
-        Assert.Equal(1, Run("edit", path, patch, "--dryrun").Code);
-        Assert.Equal(1, Run("edit", path, patch).Code);
+        Assert.Equal(1, Run("put", path, "--dryrun", "--text", Sample).Code);
+        Assert.Equal(1, Put("item  \"x\"   n2\n").Code);
         Assert.Equal(original, File.ReadAllBytes(path));
     }
 
@@ -270,8 +249,7 @@ public class Spec_Cli : IDisposable
     public void Existing_save_temporary_file_is_preserved()
     {
         File.WriteAllText(path + ".writing", "recoverable work");
-        string patch = WritePatch("""[{"op":"set-payload","node":"n0","text":"changed"}]""");
-        Assert.Equal(3, Run("edit", path, patch).Code);
+        Assert.Equal(3, Put(Sample.Replace("root payload", "changed")).Code);
         Assert.Equal("recoverable work", File.ReadAllText(path + ".writing"));
         Assert.Equal(original, File.ReadAllBytes(path));
     }
@@ -286,11 +264,12 @@ public class Spec_Cli : IDisposable
         SourceBuild.AddChild(ref file.Src, file.Src.Root, second);
         var bytes = SourceWrite.ToBytes(in file);
         File.WriteAllBytes(path, bytes);
-        string patch = WritePatch("""[{"op":"insert","parent":"n0","kind":"item","text":"added"}]""");
-        Assert.Equal(1, Run("edit", path, patch).Code);
+        string root = new QualifiedName(new SourceId(17, 23), "item") + "  \"root payload\"   n0\n  ...\n  ";
+        var ambiguous = Put(root + "item  \"added\"\n");
+        Assert.Equal(1, ambiguous.Code);
+        Assert.Contains("ambiguous", ambiguous.Error);
         Assert.Equal(bytes, File.ReadAllBytes(path));
-        patch = WritePatch("[{\"op\":\"insert\",\"parent\":\"n0\",\"kind\":\"" + name + "\",\"text\":\"added\"}]");
-        var result = Run("edit", path, patch);
+        var result = Put(root + name + "  \"added\"\n");
         Assert.True(result.Code == 0, result.Error);
         var after = SourceRead.FromFile(path);
         try
@@ -309,8 +288,7 @@ public class Spec_Cli : IDisposable
         var node = SourceBuild.AddChild(ref file.Src, file.Src.Root, binary);
         File.WriteAllBytes(path, SourceWrite.ToBytes(in file));
         byte[] wanted = new byte[] { 0, 255, 17, 42 };
-        string patch = WritePatch("[{\"op\":\"set-payload\",\"node\":\"" + node + "\",\"base64\":\"" + Convert.ToBase64String(wanted) + "\"}]");
-        var result = Run("edit", path, patch);
+        var result = Put("item  \"root payload\"   n0\n  ...\n  binary  0x00ff112a   " + node + "\n");
         Assert.True(result.Code == 0, result.Error);
         var after = SourceRead.FromFile(path);
         try { Assert.Equal(wanted, SourceWalk.Payload(in after.Src, node).ToArray()); }
@@ -321,13 +299,7 @@ public class Spec_Cli : IDisposable
     public void Missing_lists_what_a_source_refers_to_and_does_not_have()
     {
         // One reference names something by label only; another pointed at a node now deleted.
-        string patch = WritePatch("""
-            [
-              {"op":"connect","node":"n0","relation":"about","target":null,"text":"sugar"},
-              {"op":"delete","node":"n1"}
-            ]
-            """);
-        Assert.Equal(0, Run("edit", path, patch).Code);
+        Assert.Equal(0, Put("item  \"root payload\"   n0\n  --about--> n1\n  --about--> unbound \"sugar\"\n").Code);
 
         var result = Run("missing", path);
         Assert.Equal(0, result.Code);
@@ -344,8 +316,8 @@ public class Spec_Cli : IDisposable
         string merged = Path.Combine(directory, "merged.ss");
         File.Copy(path, ours);
         File.Copy(path, theirs);
-        Assert.Equal(0, Run("edit", ours, WritePatch("""[{"op":"set-payload","node":"n1","text":"ours"}]""")).Code);
-        Assert.Equal(0, Run("edit", theirs, WritePatch("""[{"op":"set-payload","node":"n1","text":"theirs"}]""")).Code);
+        Assert.Equal(0, Run("put", ours, "--text", Sample.Replace("child payload", "ours")).Code);
+        Assert.Equal(0, Run("put", theirs, "--text", Sample.Replace("child payload", "theirs")).Code);
 
         // A conflict keeps ours, and says so.
         var result = Run("merge", path, ours, theirs, merged);
@@ -436,10 +408,7 @@ public class Spec_Cli : IDisposable
     [Fact]
     public void Cat_and_validate_speak_of_unbound_references()
     {
-        string patch = WritePatch("""
-            [{"op":"connect","node":"n0","relation":"about","target":null,"text":"sugar"}]
-            """);
-        Assert.Equal(0, Run("edit", path, patch).Code);
+        Assert.Equal(0, Put("item  \"root payload\"   n0\n  --about--> n1\n  --about--> unbound \"sugar\"\n  ...\n").Code);
 
         var cat = Run("cat", path);
         Assert.Contains("--about--> unbound \"sugar\"", cat.Output);
@@ -462,12 +431,7 @@ public class Spec_Cli : IDisposable
         Assert.StartsWith("usage: deps ", deps.Error);
     }
 
-    string WritePatch(string json)
-    {
-        string patch = Path.Combine(directory, "edits.json");
-        File.WriteAllText(patch, json);
-        return patch;
-    }
+    (int Code, string Output, string Error) Put(string text) => Run("put", path, "--text", text);
 
     static (int Code, string Output, string Error) Run(params string[] args)
     {
