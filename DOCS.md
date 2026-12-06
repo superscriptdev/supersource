@@ -478,7 +478,7 @@ hash mismatch or a refused save; exit 2 a corrupt input or an I/O error. A pre-e
 ### Through an open session
 
 While a session holds a source, its server keeps a lease beside the file, `<file>.lease` (Quire
-`docs/sessions.md`, "Outside tools write through the session"). The lease is text:
+`docs/proposals/601-studio+source+engine-the-session-server.md`, "Outside tools write through the session"). The lease is text:
 
 ```
 superscript-lease 1
@@ -521,7 +521,7 @@ error, since the file may be behind what the session shows.
 The read verbs read through the session the same way: `cat`, and `superscript show` and `check`.
 A source's dependencies are read from their files, since a pin names saved bytes.
 
-The frames are the session's own (Quire `docs/sessions.md`, "What travels"). The engine's sockets
+The frames are the session's own (Quire `docs/proposals/601-studio+source+engine-the-session-server.md`, "What travels"). The engine's sockets
 carry each send as one message with a four-byte little-endian length of its own before it, so a
 tool sends each frame inside one such message, and reads the session's frames out of the messages
 that arrive, keeping what has come until a frame is whole.
