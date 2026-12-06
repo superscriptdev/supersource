@@ -26,7 +26,7 @@ public static class Program
     {
         "roundtrip", "cat", "stat", "validate", "rules", "missing", "refs",
         "sections", "upgrade", "diff", "merge", "kinds", "verify",
-        "find", "node", "deps", "put", "new", "declare",
+        "find", "node", "deps", "put", "new",
     };
 
     public static int Main(string[] args)
@@ -126,7 +126,6 @@ public static class Program
             case "node":      code = InspectNode(args); return true;
             case "put":       code = Put.Run(args); return true;
             case "new":       code = Declaring.New(args); return true;
-            case "declare":   code = Declaring.Declare(args); return true;
             case "stat":      code = Stat(Arg(args, 1)); return true;
             case "validate":  code = Validate(Arg(args, 1)); return true;
             case "rules":     code = Rules(Arg(args, 1)); return true;
@@ -161,7 +160,6 @@ public static class Program
     public static void VerbLines(TextWriter w)
     {
         w.WriteLine("  new <out.ss> --root <kind> [--label t] [--kinds <source.ss>] [--identity mint|<hex>] [--force]  create a source");
-        w.WriteLine("  declare <library.ss> <declaration.json> [--dry-run]  declare this library's kinds and relations");
         w.WriteLine("  put <file> (<text> | - | --text t) [--kinds <source.ss>] [--dry-run] [--expect-hash <sha256>] [--why <line>]  write text as cat prints it back; --why: a line saying why, which a live project keeps with the change");
         w.WriteLine("  --help                              show usage");
         w.WriteLine("  cat <file> [n]                       print the graph, or the subtree under n, as put reads it");

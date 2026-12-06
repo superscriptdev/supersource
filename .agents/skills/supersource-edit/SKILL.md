@@ -98,9 +98,10 @@ saving, `cat` the changed subtree again, and use `validate` and `rules` as appro
 
 ## Supported scope
 
-- Schemas are stored in their own section, not in the graph, so `put` does not touch them; use
-  `declare` to add kinds. Kinds for new nodes need schemas in the file or `--kinds`, apart from
-  the format's own `dependency` and `external-ref`, which `put` always knows.
+- Schemas are stored in their own section, not in the graph, so `put` does not touch them; a
+  library declares its kinds as Superscript's `kind` and `relation` declarations. Kinds for new
+  nodes need schemas in the file or `--kinds`, apart from the format's own `dependency` and
+  `external-ref`, which `put` always knows.
 - The root cannot be deleted or moved. The CLI does not run generators or infer application
   policy, and edits do not update derived content or domain-specific constraints.
 - Exit 1 means the text was refused, exit 3 a hash mismatch or refused save, exit 2 an

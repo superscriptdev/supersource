@@ -1,6 +1,9 @@
 using System;
 using System.IO;
+using System.Text;
 using Supersource.Cli;
+using Supersource.Format;
+using Supersource.Kinds;
 using Xunit;
 
 namespace Supersource.Cli.Tests;
@@ -58,23 +61,38 @@ public class Spec_Extern : IDisposable
         return path;
     }
 
-    string Batch(string name, string json)
+    /// <summary>
+    /// A source of its own text kinds, built through <see cref="KindTable"/> as a library written
+    /// in C# builds them: a root of the first kind, labelled <paramref name="label"/>, and the
+    /// relation <paramref name="relation"/> when one is named.
+    /// </summary>
+    static void Library(string path, string label, string relation, params string[] kinds)
     {
-        string path = At(name);
-        File.WriteAllText(path, json);
-        return path;
+        SourceFile file = SourceFile.Create();
+        SourceBuild.MintIdentity(ref file.Src);
+        SourceId library = file.Src.Identity;
+        if (relation != null)
+        {
+            RelationId made = KindTable.InternRelation(ref file.Table, new QualifiedName(library, relation));
+            KindTable.DefineRelation(ref file.Table, made, PayloadFormat.None);
+        }
+        KindId root = KindId.Unknown;
+        foreach (string name in kinds)
+        {
+            KindId kind = KindTable.Intern(ref file.Table, new QualifiedName(library, name));
+            KindTable.DefineSchema(ref file.Table, kind, StructuralFact.None, PayloadFormat.Text);
+            if (root.IsUnknown) root = kind;
+        }
+        NodeId at = SourceBuild.AddRoot(ref file.Src, root);
+        SourceBuild.SetPayload(ref file.Src, at, Encoding.UTF8.GetBytes(label));
+        File.WriteAllBytes(path, SourceWrite.ToBytes(in file));
     }
 
+    /// <summary>A source with a relation of its own, so an ordinary edge has something to mean.</summary>
     string Importer(string name = "importer.ss")
     {
         string path = At(name);
-        Assert.Equal(0, Run(new[] { "new", path, "--root", "notes", "--label", "importer" },
-            out _, out _));
-
-        // A relation of its own, so an ordinary edge has something to mean.
-        Assert.Equal(0, Run(new[] { "declare", path, Batch(name + ".kinds.json",
-            """{"relations": [{"name": "uses"}], "kinds": [{"name": "note", "payload": "text", "uses": ["uses"]}]}""") },
-            out _, out _));
+        Library(path, "importer", "uses", "notes", "note");
         return path;
     }
 
@@ -150,9 +168,7 @@ public class Spec_Extern : IDisposable
     {
         string importer = Importer();
         string kinds = At("kinds.ss");
-        Assert.Equal(0, Run(new[] { "new", kinds, "--root", "catalogue" }, out _, out _));
-        Assert.Equal(0, Run(new[] { "declare", kinds, Batch("card.json",
-            """{"kinds": [{"name": "card", "payload": "text"}]}""") }, out _, out _));
+        Library(kinds, "catalogue", null, "catalogue", "card");
 
         Tool("source.put", ("file", importer), ("text", Under(importer, "  card  \"seeded\"\n")), ("kinds", kinds));
 

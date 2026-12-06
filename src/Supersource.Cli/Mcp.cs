@@ -341,16 +341,6 @@ public static class Mcp
                 McpParam.Option("identity", "\"mint\" (the default) or 32 hex digits"),
                 McpParam.Switch("force", "replace the destination if it exists")),
 
-            McpTool.Write("source.declare",
-                "Declare this library's kinds and relations in a source, which makes that source "
-                + "a kind library: its own identity qualifies every name it declares. A kind is a "
-                + "name, its structural facts, its payload format "
-                + "and the relations it uses. Changing a kind already in use is refused.",
-                new[] { "declare" },
-                McpParam.At("file", "path to the .ss library, which must already exist"),
-                McpParam.At("declaration", "path to the declaration, as JSON"),
-                McpParam.Switch("dry-run", "check the declaration and write nothing")),
-
             McpTool.Write("source.put",
                 "Write text as source.cat prints it back into the source. This is how to edit a "
                 + "source's nodes. Each outermost line names a node already there by id, and the "

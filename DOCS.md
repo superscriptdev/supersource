@@ -329,8 +329,6 @@ application's own rules.
 ## Creating a source
 
 ```sh
-dotnet run --project src/Supersource.Cli -- new prose.ss --root prose --identity mint
-dotnet run --project src/Supersource.Cli -- declare prose.ss prose.json
 dotnet run --project src/Supersource.Cli -- new doc.ss --root article --kinds prose.ss --label "On Formats"
 ```
 
@@ -342,28 +340,13 @@ their labels, and each keeps the identity its library gave it.
 `--identity` takes 32 hex digits instead of minting, for a library its consumers pin. `--label`
 sets the root's payload and needs a root whose payload is text.
 
-`declare` adds kinds and relations to a source, which makes that source a kind library: its own
-identity becomes the library half of every name it declares. The file maps one to one onto
-`KindTable.DefineSchema` and `DefineRelation`:
-
-```json
-{
-  "relations": [{ "name": "documents", "payload": "none" }],
-  "kinds": [
-    { "name": "article", "facts": ["child-order-significant"],
-      "payload": "text", "uses": ["documents"] },
-    { "name": "mesh", "payload": { "many": { "size": 16, "fields": [
-        { "name": "position", "type": "f32", "offset": 0, "repeat": 3 },
-        { "name": "visible", "type": "bool", "offset": 12 } ] } } }
-  ]
-}
-```
-
-`facts` are `interior-opaque`, `child-order-significant` and `annotation`. A payload is `none`,
-`opaque`, `text`, `{"text": header}`, `{"one": element}` or `{"many": element, "header": element}`;
-an element is a scalar name such as `"f32"`, `{"size": n}`, or `{"size": n, "fields": […]}`.
-Redeclaring a kind the library already has is refused: reinterpreting the bytes of every node of
-that kind is a migration, not a declaration. A library needs no node for the kinds it declares.
+A source whose own kinds and relations other sources use is a **kind library**: its identity is
+the library half of every kind it declares. A library such as `prose.ss` declares its kinds in
+text, as Superscript's `kind` and `relation` declarations, and each write derives the schemas
+from them. A library written in C# defines its kinds through `KindTable.DefineSchema` and
+`DefineRelation`, as `ExternalKinds.Install` defines the format's own. A source writes the
+schemas of its own kinds whether or not a node uses them, so a library needs no node for the
+kinds it declares.
 
 ## Editing a source
 
@@ -722,7 +705,6 @@ dotnet run --project src/Supersource.Cli -c Release -- <verb> <file> [args]
 | `merge <base> <ours> <theirs> <out>` | write a three-way merge and print its decisions |
 | `deps [libs...]` | external references, and whether they resolve against the given libraries |
 | `new <file> --root <kind>` | create a source with an identity and a root |
-| `declare <file> <kinds.json>` | add kinds and relations, making the source a kind library |
 | `put <file> <text>` | write text as `cat` prints it back into the source |
 
 `--help` prints the full argument syntax. Node ids accept `n12` or `12`. `node` shows the selected
