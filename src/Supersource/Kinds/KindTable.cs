@@ -92,10 +92,23 @@ public struct KindTable
         into.RelationArena = t.RelationArena == null ? null : (RelationId[])t.RelationArena.Clone();
         into.RelationArenaUsed = t.RelationArenaUsed;
         into.Revision = t.Revision;
-        into.kindBuckets = t.kindBuckets == null ? null : (int[])t.kindBuckets.Clone();
-        into.relationBuckets = t.relationBuckets == null ? null : (int[])t.relationBuckets.Clone();
-        into.kindLabels = t.kindLabels == null ? null : (int[])t.kindLabels.Clone();
-        into.relationLabels = t.relationLabels == null ? null : (int[])t.relationLabels.Clone();
+        // The lookups are built again from the names up to the counts, never copied: a copy of a
+        // table shares its arrays with the table it was copied from, which may have interned more
+        // names into them since, and copied lookups would find those past the counts.
+        into.kindBuckets = t.kindBuckets;
+        into.kindLabels = t.kindLabels;
+        into.relationBuckets = t.relationBuckets;
+        into.relationLabels = t.relationLabels;
+        if (into.kindBuckets != null)
+        {
+            Rehash(ref into.kindBuckets, into.KindNames, into.KindCount);
+            Rehash(ref into.kindLabels, into.KindNames, into.KindCount, byLabel: true);
+        }
+        if (into.relationBuckets != null)
+        {
+            Rehash(ref into.relationBuckets, into.RelationNames, into.RelationCount);
+            Rehash(ref into.relationLabels, into.RelationNames, into.RelationCount, byLabel: true);
+        }
         return into;
     }
 

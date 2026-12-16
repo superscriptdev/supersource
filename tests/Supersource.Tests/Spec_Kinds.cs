@@ -419,4 +419,34 @@ public class Spec_Kinds
         Assert.False(src.IsLive(dead));
         Assert.True(src.Nodes[dead.Index].Kind.IsUnknown);
     }
+
+    /// <summary>
+    /// A table held as a copy of another shares its arrays, and the other may intern more names into
+    /// them afterwards. A clone of the copy holds the kinds and relations up to the copy's counts
+    /// alone, so interning a name the other added since makes it anew in the clone, at a handle the
+    /// clone can define, where it used to answer the other's handle past the clone's count and
+    /// defining it threw (Super Studio's crash of 16 December, joining a plugin as it started).
+    /// </summary>
+    [Fact]
+    public void A_clone_knows_only_the_names_up_to_its_counts()
+    {
+        KindTable live = KindTable.Create(64);
+        var library = SourceId.Mint();
+        KindTable.Intern(ref live, new QualifiedName(library, "first"));
+        KindTable.InternRelation(ref live, new QualifiedName(library, "first-relation"));
+        KindTable held = live; // a copy, sharing live's arrays
+        KindId later = KindTable.Intern(ref live, new QualifiedName(library, "later"));
+        RelationId laterRelation = KindTable.InternRelation(ref live, new QualifiedName(library, "later-relation"));
+
+        KindTable clone = KindTable.Clone(in held);
+        Assert.True(KindTable.Lookup(in clone, new QualifiedName(library, "later")).IsUnknown);
+        KindId made = KindTable.Intern(ref clone, new QualifiedName(library, "later"));
+        Assert.Equal(held.KindCount, made.Value);
+        KindTable.DefineSchema(ref clone, made, StructuralFact.None, PayloadFormat.None);
+        Assert.True(KindTable.HasSchema(in clone, made));
+        Assert.Equal(later.Value, made.Value);
+        RelationId madeRelation = KindTable.InternRelation(ref clone, new QualifiedName(library, "later-relation"));
+        Assert.Equal(held.RelationCount, madeRelation.Value);
+        Assert.Equal(laterRelation.Value, madeRelation.Value);
+    }
 }
