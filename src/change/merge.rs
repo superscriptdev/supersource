@@ -7,6 +7,7 @@ use super::compare::{arrange, says_more, whole};
 use super::payload::join;
 use super::regions::{Part, Region, regions, together};
 use crate::Id;
+use crate::kinds::shape::Type;
 use crate::kinds::units::Units;
 use crate::kinds::{About, Adopted, Kind, Of, Reads, Relation, facts};
 use crate::source::{Held, Incoming, Payload, Refused, Source};
@@ -653,18 +654,40 @@ impl<'a> Merge<'a> {
                 }
             }
         }
+        // A field that is one reference has one target, so where both gave it one ours stands.
+        let single = self.single_references(self.here.kind(id).unwrap());
+        let mut clash = None;
+        for (relation, name) in single {
+            let all: Vec<Link> = new.iter().copied().filter(|link| link.0 == relation).collect();
+            let mine = ours.iter().find(|link| link.0 == relation);
+            if let (2.., Some(&mine)) = (all.len(), mine) {
+                let at = new.iter().position(|link| link.0 == relation).unwrap();
+                new.retain(|link| link.0 != relation);
+                new.insert(at.min(new.len()), mine);
+                clash = Some(format!("both pointed `{name}` somewhere else; ours stands"));
+            }
+        }
         for place in (0..ours.len()).rev() {
             self.here.disconnect(id, place)?;
         }
         for &(relation, target, data) in &new {
             self.here.connect(id, usize::MAX, relation, target, data)?;
         }
-        if left_out > 0 {
+        if let Some(why) = clash {
+            self.decide(id, What::References, How::Conflict, why);
+        } else if left_out > 0 {
             self.decide(id, What::References, How::Conflict, "both changed the same references; ours stand");
         } else if ours != was {
             self.decide(id, What::References, How::Both, "both changed its references");
         }
         Ok(())
+    }
+
+    /// The relations of a kind that are a field of one reference, and what each is called.
+    fn single_references(&self, kind: Kind) -> Vec<(Relation, String)> {
+        let kinds = &self.here.kinds;
+        let fields = kinds.reference_fields(kinds.kind(kind).reads).into_iter().filter(|field| field.holds == Type::Reference);
+        fields.filter_map(|field| Some((kinds.find_relation(field.identity?)?, field.name.clone()))).collect()
     }
 
     fn deletes(&mut self) -> Result<(), Refused> {

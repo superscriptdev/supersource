@@ -22,7 +22,7 @@ pub fn kind(kinds: &Kinds, kind: crate::Kind) -> String {
 
 fn relation(kinds: &Kinds, relation: crate::Relation) -> String {
     let mut line = String::new();
-    Names::of(kinds).relation(&mut line, relation);
+    Names::of(kinds).relation(&mut line, relation, None);
     line
 }
 
@@ -167,7 +167,10 @@ fn field(kinds: &Kinds, field: &Field) -> String {
     if !field.body && !field.is_apart() {
         more.push(format!("at {}", field.offset));
     }
-    if field.is_apart() {
+    if field.is_reference() {
+        let to = says.to.and_then(|to| Some(kinds.kind(kinds.find(to)?).name.clone()));
+        more.extend(to.map(|to| format!("to `{to}`")));
+    } else if field.is_apart() {
         more.push(if field.is_many(kinds.shapes()) { "a node for each".into() } else { "a node of its own".into() });
     }
     for (word, value) in [("default", &says.default), ("min", &says.min), ("max", &says.max)] {
@@ -197,6 +200,7 @@ fn holds(kinds: &Kinds, holds: &Type) -> String {
         Type::Raw(size) => super::count(*size as usize, "byte"),
         Type::Text => "text".into(),
         Type::Bytes => "bytes".into(),
+        Type::Reference => "reference".into(),
         Type::List(item) => format!("list of {}", self::holds(kinds, item)),
         Type::Shape(at) => match &kinds.shapes()[*at as usize] {
             Shape::Record(record) if record.name.is_empty() => "record".into(),

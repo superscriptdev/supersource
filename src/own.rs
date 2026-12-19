@@ -22,8 +22,8 @@ pub const MAX: u64 = 11;
 pub const DEPENDENCY: u64 = 12;
 pub const EXTERNAL: u64 = 13;
 
-/// From a field, a kind or a relation to the record or the enum that it holds, and from a record to one whose fields it begins
-/// with. One that may leave any field unset, over the fields of another, is a change of that one.
+/// From a field, a kind or a relation to the record or the enum that it holds, from a reference field to the kind it points at, and
+/// from a record to one whose fields it begins with. One that may leave any field unset, over the fields of another, is a change of that one.
 pub const HOLDS: u64 = 1;
 /// From a grid's field to the fields that say how long its sides are, the rows first.
 pub const SIDE: u64 = 2;
@@ -37,6 +37,7 @@ pub const RAW: u8 = 16;
 pub const SHAPE: u8 = 17;
 pub const TEXT: u8 = 18;
 pub const BYTES: u8 = 19;
+pub const REFERENCE: u8 = 21;
 
 /// They as any library's kinds are, in the order of their numbers.
 pub fn kinds() -> Kinds {
@@ -52,7 +53,8 @@ pub fn kinds() -> Kinds {
     };
     let text = || Field::body("name", Type::Text);
     let codes = Number::ALL.iter().map(|one| (one.word(), *one as i64));
-    let others = [("raw", RAW), ("record", SHAPE), ("text", TEXT), ("bytes", BYTES)].map(|(word, code)| (word, code as i64));
+    let others = [("raw", RAW), ("record", SHAPE), ("text", TEXT), ("bytes", BYTES), ("reference", REFERENCE)]
+        .map(|(word, code)| (word, code as i64));
     let cases = codes.chain(others).map(|(word, value)| Case { identity: None, name: word.into(), value, record: None });
     let holds = Enum { identity: None, name: "Holds".into(), tag: Number::U8, size: 1, align: 1, room: 1, cases: cases.collect() };
     let record = |name: &str, size: u64, align: u8, fields: Vec<Field>| {

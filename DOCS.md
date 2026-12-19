@@ -105,6 +105,7 @@ the file, in memory, on a graphics card and in a FlatBuffers struct.
 | a record | its fields, in place |
 | an enum | one of some cases, each with fields of its own if it needs them |
 | text, bytes, a list | in place of the record's end as its **body**, or as a node of its own |
+| a reference | another node, and it may say of which kind |
 
 A field can say more: its default, its min and its max, its unit, a note, that it has to be there, that it is deprecated, that a
 whole number stands for 0 to 1, which fields are the sides of a grid, and its number in another system.
@@ -112,6 +113,11 @@ whole number stands for 0 to 1, which fields are the sides of a grid, and its nu
 **A field that can't lie in place is a node of its own,** a child of the record's node whose kind is the field. A title is a node, and a
 list of paragraphs is a node for each. One thing is then said once in the declaration, and a person can comment on one paragraph, and two
 people can edit two of them.
+
+**A field that holds a reference is a reference of the record's node,** whose relation is the field. A comment that is about a paragraph says
+so in its record, so a form can offer the paragraphs, and `check` tells of a comment that is about nothing, about two things or about a
+picture. Where two people point one such field at two nodes, ours stands and the merge says so. A relation that no record has is declared
+by itself, for what any node may say of any other.
 
 ### Declaring them
 
@@ -132,19 +138,24 @@ library  n0
       --holds--> @binding
     field  {holds text, required true} "title"
     field  {holds text, lists 1} "authors"
-  kind  {} "book"
+    field  {holds reference} "sequel of"
+      --holds--> @a_book
+  kind  {} "book"   @a_book
     --holds--> @book
-  relation  "follows"
+  relation  "cites"
 ```
 
-Put into a source, that gives it the kinds `book`, `title` and `authors` and the relation `follows`:
+Put into a source, that gives it the kinds `book`, `title` and `authors` and the relations `sequel of` and `cites`:
 
 ```text
 library  n0
   ...
-  book  {pages 320, binding cloth {threads 4}}
+  book  {pages 320, binding cloth {threads 4}}   @emma
     title  "Emma"
     authors  "Jane Austen"
+  book  {pages 280}
+    --"sequel of"--> @emma
+    title  "Emma, again"
 ```
 
 Another source uses them with `put --kinds library.ss`. Offsets and sizes follow from a rule, which a declaration can override to fit

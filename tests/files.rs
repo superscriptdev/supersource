@@ -80,7 +80,12 @@ fn records() -> Source {
   record  {} "Path"   @path
     field  {holds record, lists 1, body true} "points"
       --holds--> @point
-  kind  {ordered true} "mark"
+  record  {} "Link"   @link
+    field  {holds reference, required true} "to"
+      --holds--> @of_mark
+    field  {holds reference, lists 1} "by way of"
+    field  {holds f32} "width"
+  kind  {ordered true} "mark"   @of_mark
     --holds--> @mark
   kind  {single true} "moved"
     --holds--> @change
@@ -88,6 +93,8 @@ fn records() -> Source {
     --holds--> @grid
   kind  {} "path"
     --holds--> @path
+  kind  {} "link"
+    --holds--> @link
   relation  "near"
     --holds--> @point
 "#;
@@ -103,10 +110,14 @@ fn records() -> Source {
   grid  {rows 2, columns 3}
     | 1 2 3
     | 4 5 65535
-  path  [x, y]
+  path  [x, y]   @path
     | 0, 0
     | 1, -1
     --near {x 4, y 4}--> @mark
+  link  {width 2}
+    --to--> @mark
+    --"by way of"--> @path
+    --"by way of"--> @mark
 "#;
     text::put(&mut source, used, &[&kinds], false).unwrap_or_else(|why| panic!("{why}"));
     let there = There { source: SourceId([9; 16]), state: Hash::of(b"then"), locator: "other.ss".into(), node: Id::new(12) };

@@ -204,18 +204,27 @@ impl Kinds {
     /// The fields of a kind's record that are nodes of their own, each of the kind that is the field. Those of an enum are the ones
     /// of its cases.
     pub fn fields_apart(&self, reads: Reads) -> Vec<&Field> {
-        let Reads::Shape(at) = reads else { return Vec::new() };
-        let records: Vec<u32> = match &self.shapes[at as usize] {
-            Shape::Record(_) => vec![at],
-            Shape::Enum(enum_) => enum_.cases.iter().filter_map(|case| case.record).collect(),
+        self.outside_bytes(reads).filter(|field| !field.is_reference()).collect()
+    }
+
+    /// The fields of a kind's record that are references, each by the relation that is the field.
+    pub fn reference_fields(&self, reads: Reads) -> Vec<&Field> {
+        self.outside_bytes(reads).filter(|field| field.is_reference()).collect()
+    }
+
+    fn outside_bytes(&self, reads: Reads) -> impl Iterator<Item = &Field> {
+        let records: Vec<u32> = match reads {
+            Reads::Shape(at) => match &self.shapes[at as usize] {
+                Shape::Record(_) => vec![at],
+                Shape::Enum(enum_) => enum_.cases.iter().filter_map(|case| case.record).collect(),
+            },
+            _ => Vec::new(),
         };
-        let mut fields = Vec::new();
-        for at in records {
-            if let Shape::Record(record) = &self.shapes[at as usize] {
-                fields.extend(record.fields.iter().filter(|field| field.is_apart()));
-            }
-        }
-        fields
+        let fields = records.into_iter().flat_map(|at| match &self.shapes[at as usize] {
+            Shape::Record(record) => &record.fields[..],
+            Shape::Enum(_) => &[],
+        });
+        fields.filter(|field| field.is_apart())
     }
 
     /// Whether a kind's payload is text and nothing else.

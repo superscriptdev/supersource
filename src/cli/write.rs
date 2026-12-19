@@ -114,7 +114,7 @@ pub fn put(call: &mut Call) -> Done {
     let changed: Vec<Id> = done.nodes.iter().copied().filter(|id| changed.contains(id)).collect();
     let wrong: Vec<String> = check_some(&source, &changed)
         .into_iter()
-        .filter(|one| matches!(one.what, What::Payload | What::Data | What::Twice))
+        .filter(|one| matches!(one.what, What::Payload | What::Data | What::Twice | What::Target))
         .map(|one| format!("{}: {}", one.node, one.why))
         .collect();
     if !wrong.is_empty() && !call.has("--force") {

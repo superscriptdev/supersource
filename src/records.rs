@@ -58,7 +58,7 @@ fn align_of(holds: &Type, shapes: &[Shape]) -> u64 {
             None => 1,
         },
         Type::List(item) => align_of(item, shapes),
-        Type::Raw(_) | Type::Text | Type::Bytes => 1,
+        Type::Raw(_) | Type::Text | Type::Bytes | Type::Reference => 1,
     }
 }
 
@@ -293,7 +293,8 @@ impl Declaring<'_> {
                 whose = self.source.parent(whose);
             }
             if says.holds != own::SHAPE || says.lists > 0 {
-                let is_open = says.body || says.apart || says.lists > 0 || matches!(says.holds, own::TEXT | own::BYTES);
+                let is_open =
+                    says.body || says.apart || says.lists > 0 || matches!(says.holds, own::TEXT | own::BYTES | own::REFERENCE);
                 left.extend(is_open.then_some(whose));
             } else if let Some(target) = own::targets(self.source, id, own::HOLDS).next() {
                 with.entry(target).or_default().push(whose);
@@ -415,6 +416,7 @@ impl Declaring<'_> {
                     unit: words(own::UNIT),
                     note: words(own::NOTE),
                     number: u64::try_from(says.number).ok(),
+                    to: if says.holds == own::REFERENCE { self.points_at(field) } else { None },
                 },
             });
         }
@@ -433,6 +435,7 @@ impl Declaring<'_> {
             own::RAW => Type::Raw(says.raw),
             own::TEXT => Type::Text,
             own::BYTES => Type::Bytes,
+            own::REFERENCE => Type::Reference,
             own::SHAPE => {
                 let target = self.held_by(field)?;
                 Type::Shape(self.at(target)?)
@@ -449,6 +452,19 @@ impl Declaring<'_> {
             holds = Type::List(Box::new(holds));
         }
         Some(holds)
+    }
+
+    /// The kind that a reference field says it points at.
+    fn points_at(&mut self, field: Id) -> Option<Identity> {
+        let target = own::targets(self.source, field, own::HOLDS).next()?;
+        match own::kind(self.source, target) {
+            own::KIND => self.identity(target),
+            own::EXTERNAL => external::read(self.source, target).map(|there| Identity::new(there.source, there.node.number())),
+            _ => {
+                self.fault(field, format!("it points at nodes of the kind {target}, which is no kind"));
+                None
+            }
+        }
     }
 
     fn enum_of(&mut self, id: Id, shapes: &[Shape]) -> Shape {
@@ -507,13 +523,23 @@ impl Declaring<'_> {
         Reads::Shape(there.unwrap_or_else(|| self.into.kinds.add_shape(empty).expect("a record without fields can be")))
     }
 
-    /// Makes a kind of each field that is a node of its own.
+    /// Makes a kind of each field that is a node of its own, and a relation of each that is a reference.
     fn fields_apart(&mut self) {
         for id in self.order.clone() {
             let at = match self.into.shapes.get(&id) {
                 Some(&at) if own::kind(self.source, id) != own::ENUM => at,
                 _ => continue,
             };
+            let references = self.into.kinds.reference_fields(Reads::Shape(at)).into_iter();
+            let references: Vec<_> = references.filter_map(|field| Some((field.identity?, field.name.clone()))).collect();
+            for (identity, name) in references {
+                if self.into.kinds.relations().len() >= crate::kinds::MOST {
+                    return self.fault(Id::new(identity.number), "there are more relations than one source has room for");
+                }
+                let nothing = self.nothing();
+                let relation = self.into.kinds.use_relation(identity, &name);
+                self.into.kinds.describe_relation(relation, nothing);
+            }
             let fields: Vec<Field> = self.into.kinds.fields_apart(Reads::Shape(at)).into_iter().cloned().collect();
             for field in fields {
                 let Some(name) = field.identity.filter(|name| self.into.kinds.find(*name).is_none()) else { continue };
@@ -651,7 +677,8 @@ pub fn migrate(source: &mut Source, declared: &Declared) -> Result<Made, Vec<Fau
 }
 
 /// Makes nodes under `parent` that declare every shape, kind and relation of a list, and answers the node of each shape that has
-/// one. The fields of a case are the case's own, so the record they are in has none.
+/// one. The fields of a case are the case's own, so the record they are in has none. A reference to nodes of a kind that the list
+/// lacks is declared as one to any node.
 pub fn write(source: &mut Source, parent: Id, kinds: &Kinds) -> Result<Vec<Id>, Refused> {
     let own = Own::of(&mut source.kinds);
     let shapes = kinds.shapes();
@@ -661,7 +688,10 @@ pub fn write(source: &mut Source, parent: Id, kinds: &Kinds) -> Result<Vec<Id>, 
             enum_.cases.iter().filter_map(|case| case.record).for_each(|at| of_case[at as usize] = true);
         }
     }
+    let records = shapes.iter().filter_map(|shape| if let Shape::Record(record) = shape { Some(record) } else { None });
+    let is_field: HashSet<Identity> = records.flat_map(|record| &record.fields).filter_map(|field| field.identity).collect();
     let mut nodes = vec![Id::NONE; shapes.len()];
+    let mut pointing = Vec::new();
     for (at, shape) in shapes.iter().enumerate().filter(|&(at, _)| !of_case[at]) {
         nodes[at] = match shape {
             Shape::Record(record) => {
@@ -689,13 +719,13 @@ pub fn write(source: &mut Source, parent: Id, kinds: &Kinds) -> Result<Vec<Id>, 
     }
     for (at, shape) in shapes.iter().enumerate().filter(|&(at, _)| !of_case[at]) {
         match shape {
-            Shape::Record(record) => write_fields(source, &own, nodes[at], record, shapes, &nodes)?,
+            Shape::Record(record) => write_fields(source, &own, nodes[at], record, shapes, &nodes, &mut pointing)?,
             Shape::Enum(enum_) => {
                 for case in &enum_.cases {
                     let payload = [&case.value.to_le_bytes()[..], case.name.as_bytes()].concat();
                     let node = source.add_last(nodes[at], own.kind(own::CASE), &payload)?;
                     if let Some(Shape::Record(record)) = case.record.map(|at| &shapes[at as usize]) {
-                        write_fields(source, &own, node, record, shapes, &nodes)?;
+                        write_fields(source, &own, node, record, shapes, &nodes, &mut pointing)?;
                     }
                 }
             }
@@ -703,8 +733,13 @@ pub fn write(source: &mut Source, parent: Id, kinds: &Kinds) -> Result<Vec<Id>, 
     }
     let kinds_here = (0..kinds.kinds().len() as u16).map(|at| Of::Kind(crate::Kind(at)));
     let relations = (0..kinds.relations().len() as u16).map(|at| Of::Relation(crate::Relation(at)));
+    let mut kind_of: HashMap<Identity, Id> = HashMap::new();
     for of in kinds_here.chain(relations) {
         let about = kinds.about(of);
+        // A field is a kind or a relation already.
+        if is_field.contains(&about.identity) {
+            continue;
+        }
         let node = if let Of::Kind(_) = of {
             let says = facts::EACH.map(|fact| (about.facts & fact != 0) as u8);
             source.add_last(parent, own.kind(own::KIND), &[&says[..], about.name.as_bytes()].concat())?
@@ -713,6 +748,14 @@ pub fn write(source: &mut Source, parent: Id, kinds: &Kinds) -> Result<Vec<Id>, 
         };
         let target = if let Reads::Shape(at) = about.reads { nodes[at as usize] } else { Id::NONE };
         source.connect(node, 0, own.relation(own::HOLDS), target, &[])?;
+        if let Of::Kind(_) = of {
+            kind_of.insert(about.identity, node);
+        }
+    }
+    for (field, to) in pointing {
+        if let Some(&kind) = kind_of.get(&to) {
+            source.connect(field, 0, own.relation(own::HOLDS), kind, &[])?;
+        }
     }
     Ok(nodes)
 }
@@ -724,6 +767,7 @@ fn write_fields(
     record: &Record,
     shapes: &[Shape],
     nodes: &[Id],
+    pointing: &mut Vec<(Id, Identity)>,
 ) -> Result<(), Refused> {
     // Where a field lies is said when the rule would put it elsewhere, and those after it follow it then.
     let mut given: Vec<Option<u64>> = vec![None; record.fields.len()];
@@ -746,6 +790,7 @@ fn write_fields(
             Type::Shape(at) => (own::SHAPE, 0, Some(nodes[*at as usize])),
             Type::Text => (own::TEXT, 0, None),
             Type::Bytes => (own::BYTES, 0, None),
+            Type::Reference => (own::REFERENCE, 0, None),
             Type::List(_) => unreachable!("every list was taken off"),
         };
         let says = &field.says;
@@ -764,6 +809,7 @@ fn write_fields(
         if let Some(target) = target {
             source.connect(node, 0, own.relation(own::HOLDS), target, &[])?;
         }
+        pointing.extend(says.to.map(|to| (node, to)));
         let values = [(own::DEFAULT, &says.default), (own::MIN, &says.min), (own::MAX, &says.max)];
         let words = [(own::UNIT, &says.unit), (own::NOTE, &says.note)];
         for (kind, value) in values {

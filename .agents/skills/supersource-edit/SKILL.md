@@ -76,12 +76,15 @@ library  n0
       unit  "metres"
     field  {holds text, body true} "name"
     field  {holds text, lists 1} "notes"
-  kind  {} "room"
+    field  {holds reference, lists 1} "opens to"
+      --holds--> @of_room
+  kind  {} "room"   @of_room
     --holds--> @room
 ```
 
-A field holds `i8` to `f64`, `bool`, `text`, `bytes`, `raw` with how many bytes, or `record` with `--holds-->` to a record or an enum.
-`lists 1` makes it a list. A text or a list that is not the `body` is a node of its own, whose kind has the field's name. DOCS.md,
+A field holds `i8` to `f64`, `bool`, `text`, `bytes`, `raw` with how many bytes, `record` with `--holds-->` to a record or an enum, or
+`reference`, with `--holds-->` to a kind when its nodes are of one. `lists 1` makes it a list. A text or a list that is not the `body` is a node of its own, whose kind has the field's name, and a reference stands
+under the node as `--"opens to"--> n5`. DOCS.md,
 "Kinds and records", has the rest.
 
 Rename and change a declaration by its id, so it stays the one it is. `supersource migrate a.ss library.ss` then puts the payloads of a

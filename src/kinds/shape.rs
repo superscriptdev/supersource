@@ -89,6 +89,8 @@ pub enum Type {
     Text,
     Bytes,
     List(Box<Type>),
+    /// A reference of the node to another, whose relation is the field.
+    Reference,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -142,9 +144,18 @@ impl Field {
         Field { body: true, ..Field::new(name, holds, 0) }
     }
 
-    /// Whether it is a node of its own.
+    /// Whether it is outside the record's bytes: a node of its own, or a reference.
     pub fn is_apart(&self) -> bool {
-        !self.body && (self.apart || matches!(self.holds, Type::Text | Type::Bytes | Type::List(_)))
+        !self.body && (self.apart || matches!(self.holds, Type::Text | Type::Bytes | Type::List(_) | Type::Reference))
+    }
+
+    /// Whether it is a reference of the record's node, or a list of them.
+    pub fn is_reference(&self) -> bool {
+        match &self.holds {
+            Type::Reference => true,
+            Type::List(item) => **item == Type::Reference,
+            _ => false,
+        }
     }
 
     /// The bytes that one of it takes, when it lies in its record.
@@ -152,7 +163,7 @@ impl Field {
         if self.body || self.apart { None } else { size_of(&self.holds, shapes) }
     }
 
-    /// Whether it is a list that has a node for each item, since the items have no size to lie side by side.
+    /// Whether it is a list that has a node or a reference for each item, since the items have no size to lie side by side.
     pub fn is_many(&self, shapes: &[Shape]) -> bool {
         matches!(&self.holds, Type::List(item) if self.is_apart() && size_of(item, shapes).is_none_or(|size| size == 0))
     }
@@ -174,6 +185,8 @@ pub struct Says {
     pub note: Option<String>,
     /// Its number in another system, such as a FlatBuffers or Protocol Buffers definition.
     pub number: Option<u64>,
+    /// For a reference, the kind that the nodes it points at have. Any kind will do where it says none.
+    pub to: Option<Identity>,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -284,7 +297,7 @@ pub fn size_of(holds: &Type, shapes: &[Shape]) -> Option<u64> {
             };
             (!goes_on).then(|| shape.size())
         }
-        Type::Text | Type::Bytes | Type::List(_) => None,
+        Type::Text | Type::Bytes | Type::List(_) | Type::Reference => None,
     }
 }
 
@@ -313,6 +326,12 @@ pub(crate) fn check(shape: &Shape, at: usize, shapes: &[Shape], known: usize) ->
                 let one = if field.apart { None } else { size_of(&field.holds, shapes) };
                 if field.body && field.apart {
                     return no(format!("{} is the body and a node of its own", whose()));
+                }
+                if field.apart && field.is_reference() {
+                    return no(format!("{} is a reference, which is no node", whose()));
+                }
+                if field.says.to.is_some() && !field.is_reference() {
+                    return no(format!("{} says which kind it points at and is no reference", whose()));
                 }
                 if let Type::List(item) = &field.holds
                     && let Type::List(inner) = &**item
@@ -346,7 +365,7 @@ pub(crate) fn check(shape: &Shape, at: usize, shapes: &[Shape], known: usize) ->
                         return no(format!("{} lies over the bits that say which fields are set", whose()));
                     }
                 } else if field.count != 1 {
-                    return no(format!("{} is a node of its own, so it can't lie side by side", whose()));
+                    return no(format!("{} lies outside the record's bytes, so it can't lie side by side", whose()));
                 } else if !field.is_apart() {
                     return no(format!("{} goes on in nodes of its own, and the record says it lies in place", whose()));
                 }
@@ -387,7 +406,7 @@ pub(crate) fn check(shape: &Shape, at: usize, shapes: &[Shape], known: usize) ->
 }
 
 /// The hash of how a shape lays its bytes out, from those of the shapes before it. Two shapes that lay them out
-/// alike have one. A field that is a node of its own has no place in the bytes, so it has none here.
+/// alike have one. A field that is a node of its own or a reference has no place in the bytes, so it has none here.
 pub(super) fn layout(shape: &Shape, layouts: &[Hash]) -> Hash {
     let mut w = Writer::new();
     match shape {
@@ -438,6 +457,7 @@ fn lay(w: &mut Writer, holds: &Type, layouts: &[Hash]) {
             w.u8(20);
             lay(w, item, layouts);
         }
+        Type::Reference => w.u8(21),
     }
 }
 
@@ -455,6 +475,7 @@ const UNIT: u64 = 256;
 const NOTE: u64 = 512;
 const NUMBER: u64 = 1024;
 const APART: u64 = 2048;
+const TO: u64 = 4096;
 
 /// Writes shapes with the libraries they name as places in a list.
 pub(crate) struct ShapeWriter<'a> {
@@ -524,6 +545,7 @@ impl ShapeWriter<'_> {
                 w.u8(20);
                 self.holds(w, item);
             }
+            Type::Reference => w.u8(21),
         }
     }
 
@@ -549,6 +571,7 @@ impl ShapeWriter<'_> {
             (note.is_some(), NOTE),
             (says.number.is_some(), NUMBER),
             (field.apart, APART),
+            (says.to.is_some(), TO),
         ] {
             bits |= if there { bit } else { 0 };
         }
@@ -561,6 +584,9 @@ impl ShapeWriter<'_> {
         [unit, note].into_iter().flatten().for_each(|text| w.text(text));
         if let Some(number) = says.number {
             w.uvar(number);
+        }
+        if says.to.is_some() {
+            self.identity(w, says.to);
         }
     }
 }
@@ -640,6 +666,7 @@ fn read_type(r: &mut Reader, deep: usize) -> Read<Type> {
         18 => Type::Text,
         19 => Type::Bytes,
         20 if deep < DEEPEST => Type::List(Box::new(read_type(r, deep + 1)?)),
+        21 => Type::Reference,
         _ => return corrupt!("a field holds type {code}, which there is none of"),
     })
 }
@@ -649,7 +676,7 @@ fn read_field(r: &mut Reader, libraries: &[SourceId], before: &[Shape]) -> Read<
     let name = r.text()?.to_string();
     let holds = read_type(r, 0)?;
     let (offset, count, bits) = (r.uvar()?, r.uvar()?, r.uvar()?);
-    if bits >= APART * 2 {
+    if bits >= TO * 2 {
         return corrupt!("field `{name}` says {bits}, which this version has no meaning for");
     }
     let has = |bit| bits & bit != 0;
@@ -676,6 +703,10 @@ fn read_field(r: &mut Reader, libraries: &[SourceId], before: &[Shape]) -> Read<
     let unit = if has(UNIT) { Some(r.text()?.to_string()) } else { None };
     let note = if has(NOTE) { Some(r.text()?.to_string()) } else { None };
     let number = if has(NUMBER) { Some(r.uvar()?) } else { None };
+    let to = if has(TO) { read_identity(r, libraries)? } else { None };
+    if has(TO) && to.is_none() {
+        return corrupt!("field `{name}` points at a kind it doesn't name");
+    }
     let says = Says {
         normalised: has(NORMALISED),
         default,
@@ -687,6 +718,7 @@ fn read_field(r: &mut Reader, libraries: &[SourceId], before: &[Shape]) -> Read<
         unit,
         note,
         number,
+        to,
     };
     Ok(Field { identity, name, holds, offset, count, body: has(BODY), apart: has(APART), says })
 }
@@ -733,6 +765,7 @@ mod tests {
             max: Some(vec![9, 0]),
             required: true,
             number: Some(3),
+            to: None,
             ..Says::default()
         };
         let children = Field::new("children", Type::List(Box::new(Type::Shape(2))), 0);

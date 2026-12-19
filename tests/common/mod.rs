@@ -278,6 +278,7 @@ pub fn shapes(chance: &mut Chance) -> Kinds {
         let holds = |chance: &mut Chance| match chance.up_to(9) {
             0..5 => Type::Number(chance.one(&Number::ALL)),
             5 => Type::Raw(1 + chance.up_to(9)),
+            6 if chance.up_to(2) == 0 => Type::Reference,
             6 => Type::Text,
             7 if at > 0 => Type::List(Box::new(Type::Shape(chance.up_to(at) as u32))),
             8 if at > 0 => Type::Shape(chance.up_to(at) as u32),
@@ -296,6 +297,7 @@ pub fn shapes(chance: &mut Chance) -> Kinds {
             let item = if let Type::List(item) = &field.holds { size_of(item, kinds.shapes()) } else { None };
             let can_end = field.holds == Type::Text || item.is_some_and(|size| size > 0);
             field.body = can_end && !field.apart && !record.fields.iter().any(|field| field.body);
+            field.apart &= !field.is_reference();
             let says = &mut field.says;
             says.normalised = chance.up_to(9) == 0;
             says.required = chance.up_to(9) == 0;
@@ -303,6 +305,8 @@ pub fn shapes(chance: &mut Chance) -> Kinds {
             says.unit = (chance.up_to(5) == 0).then(|| "metres".into());
             says.note = (chance.up_to(5) == 0).then(|| "How far it reaches.".into());
             says.number = (chance.up_to(5) == 0).then(|| chance.up_to(1 << 40));
+            // The one kind that the list ends up with.
+            says.to = (field.holds == Type::Reference && chance.up_to(2) == 0).then(|| Identity::new(SourceId([5; 16]), 1));
             if let Some(size) = size {
                 says.default = (chance.up_to(5) == 0).then(|| chance.bytes((size * field.count) as usize));
                 says.min = (chance.up_to(5) == 0).then(|| chance.bytes(size as usize));

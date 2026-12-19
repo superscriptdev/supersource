@@ -4,7 +4,7 @@ mod common;
 
 use common::{Chance, shapes};
 use supersource::external::{self, Dependency, There};
-use supersource::kinds::shape::{Number, Record, Shape};
+use supersource::kinds::shape::{Number, Record, Says, Shape};
 use supersource::kinds::{Identity, Kinds, Reads, facts};
 use supersource::own::{self, Own};
 use supersource::records::{self, Declared, Fault, declare};
@@ -198,8 +198,15 @@ fn shapes_come_back_from_the_nodes_that_declare_them() {
             let layout = |kinds: &Kinds, at: u32| kinds.layout_of(Reads::Shape(at));
             assert_eq!(layout(&found.kinds, found.shapes[&node]), layout(&kinds, at as u32), "turn {turn}, shape {at}: {back:?}");
             if let (Shape::Record(back), Shape::Record(was)) = (back, &kinds.shapes()[at]) {
-                let says = |record: &Record| record.fields.iter().map(|field| field.says.clone()).collect::<Vec<_>>();
+                let says =
+                    |record: &Record| record.fields.iter().map(|field| Says { to: None, ..field.says.clone() }).collect::<Vec<_>>();
                 assert_eq!((says(back), back.atomic, back.align), (says(was), was.atomic, was.align));
+                // The kind a field points at is declared as a node here, so it has another identity.
+                let to = |kinds: &Kinds, record: &Record| {
+                    let names = record.fields.iter().map(|field| Some(kinds.kind(kinds.find(field.says.to?)?).name.clone()));
+                    names.collect::<Vec<_>>()
+                };
+                assert_eq!(to(&found.kinds, back), to(&kinds, was));
             }
         }
         assert_eq!(found.kinds.kinds()[0].name, "side");
@@ -361,4 +368,102 @@ fn a_source_follows_its_declarations_when_they_change() {
     let faults = records::migrate(&mut shelf, &small).unwrap_err();
     assert_eq!(faults.iter().map(|fault| fault.node).collect::<Vec<_>>(), [books[1]]);
     assert_eq!(supersource::file::state(&shelf).unwrap(), state);
+}
+
+const REMARKS: &str = r#"library n0
+  record  {} "Paragraph"   @paragraph
+    field  {holds text, body true} "words"
+  record  {} "Remark"   @remark
+    field  {holds reference, required true} "about"
+      --holds--> @of_paragraph
+    field  {holds reference, lists 1} "see"
+    field  {holds text, body true} "words"
+  record  {} "Arrow"   @arrow
+    field  {holds reference} "about"
+    field  {holds f32} "width"
+  kind  {} "paragraph"   @of_paragraph
+    --holds--> @paragraph
+  kind  {} "remark"
+    --holds--> @remark
+  kind  {} "arrow"
+    --holds--> @arrow
+"#;
+
+#[test]
+fn a_field_can_be_a_reference_of_its_node() {
+    let (mut source, _) = library(1);
+    put(&mut source, REMARKS, &[], false).unwrap_or_else(|why| panic!("{why}"));
+    let found = declare(&source, &[]).unwrap_or_else(|why| panic!("{why:?}")).kinds;
+    let mut page = Source::new(SourceId([2; 16]));
+    page.number_from(1000).unwrap();
+    let root = page.kinds.use_kind(Identity::new(page.id, 0), "page");
+    page.add_root(root, &[]).unwrap();
+    let text = "page  0x   n1000
+  paragraph  \"It began.\"   n1001
+  paragraph  \"It ended.\"   n1002
+  remark  \"Too soon?\"   n1003
+    --about--> n1001
+    --see--> n1002
+    --see--> n1004
+  arrow  {width 2}   n1004
+    --about--> n1003
+";
+    let written = ["n1001", "n1002", "n1003", "n1004"].iter().fold(text.to_string(), |text, id| {
+        // Where the node is made its id is a name for now.
+        text.replace(&format!("   {id}\n"), &format!("   @{id}\n")).replace(&format!("--> {id}\n"), &format!("--> @{id}\n"))
+    });
+    put(&mut page, &written, &[&found], false).unwrap_or_else(|why| panic!("{why}"));
+    // Two records have a field called `about`, and the node it is at says which.
+    let mut shown = String::new();
+    supersource::text::cat(&page, page.root(), Default::default(), &mut |line| shown += &format!("{line}\n")).unwrap();
+    assert_eq!(shown, text);
+    let fine =
+        |page: &Source| supersource::check::check(page).into_iter().filter(|one| one.node != page.root()).collect::<Vec<_>>();
+    assert_eq!(fine(&page), []);
+
+    // What the field says of its target and of how many there are is checked.
+    let (remark, arrow) = (Id::new(1003), Id::new(1004));
+    let about = page.references(remark).next().unwrap().relation;
+    let before = page.clone();
+    page.connect(remark, 1, about, arrow, &[]).unwrap();
+    let said: Vec<String> = fine(&page).into_iter().map(|one| one.why).collect();
+    assert_eq!(said, ["`remark` has another `about` already", "`about` points at n1004, a `arrow`, and is for a `paragraph`"]);
+    page.disconnect(remark, 0).unwrap();
+    page.disconnect(remark, 0).unwrap();
+    assert_eq!(fine(&page)[0].why, "`remark` has no `about`");
+
+    // The file says all of it, and a copy of the kinds in another source too.
+    let page = before;
+    let bytes = supersource::file::write(&page, Default::default()).unwrap();
+    let again = supersource::file::File::from_bytes(bytes).unwrap().1.kinds;
+    let field = |kinds: &Kinds| {
+        let kind = kinds.kinds().iter().find(|about| about.name == "remark").unwrap();
+        kinds.reference_fields(kind.reads).into_iter().cloned().collect::<Vec<_>>()
+    };
+    assert_eq!(field(&again), field(&found));
+    assert!(field(&again)[0].says.to.is_some() && field(&again).len() == 2);
+
+    // Two people give it a target. One field has one, so ours stands and theirs is told, wherever each put it among the others.
+    let mut without = page.clone();
+    without.disconnect(remark, 0).unwrap();
+    let (mut ours, mut theirs) = (without.clone(), without.clone());
+    ours.connect(remark, 0, about, Id::new(1002), &[]).unwrap();
+    theirs.connect(remark, 2, about, Id::new(1001), &[]).unwrap();
+    let merged = supersource::change::merge(&without, &ours, &theirs).unwrap();
+    let targets: Vec<Id> = merged.source.references(remark).filter(|one| one.relation == about).map(|one| one.target).collect();
+    assert_eq!((targets, merged.source.references(remark).len()), (vec![Id::new(1002)], 3));
+    assert_eq!(merged.decisions[0].why, "both pointed `about` somewhere else; ours stands");
+    assert_eq!(fine(&merged.source), []);
+
+    // A declaration that can't be is told of.
+    for (was, now, why) in [
+        ("{holds reference, required true}", "{holds reference, apart true}", "which is no node"),
+        ("{holds reference, required true}", "{holds reference, count 2}", "can't lie side by side"),
+        ("--holds--> @of_paragraph", "--holds--> @paragraph", "which is no kind"),
+    ] {
+        let (mut source, _) = library(1);
+        put(&mut source, &REMARKS.replace(was, now), &[], false).unwrap_or_else(|why| panic!("{why}"));
+        let said = self::why(declare(&source, &[]));
+        assert!(said.iter().any(|(_, said)| said.contains(why)), "{said:?}");
+    }
 }

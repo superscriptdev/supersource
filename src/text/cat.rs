@@ -1,8 +1,9 @@
 //! A source, or a part of one, as text.
 
 use super::{Names, print, quote};
+
 use crate::source::{Held, Lost, Payload, Reference};
-use crate::{Id, Source, hex, tree};
+use crate::{Id, Kind, Source, hex, tree};
 
 /// How much of a source is printed.
 #[derive(Clone, Copy, Default, Debug)]
@@ -43,7 +44,7 @@ pub fn cat(source: &Source, top: Id, show: Show, each: &mut dyn FnMut(&str)) -> 
             line.clear();
             line.push_str(&indent);
             line.push_str("  --");
-            reference(source, &names, &mut line, one)?;
+            reference(source, &names, &mut line, kind, one)?;
             each(&line);
         }
         let is_cut = show.depth == Some(depth) && source.children(id).len() > 0;
@@ -59,8 +60,8 @@ pub fn cat(source: &Source, top: Id, show: Show, each: &mut dyn FnMut(&str)) -> 
 }
 
 /// What comes after the two dashes of a reference.
-fn reference(source: &Source, names: &Names, line: &mut String, one: Reference) -> Result<(), Lost> {
-    names.relation(line, one.relation);
+fn reference(source: &Source, names: &Names, line: &mut String, of: Kind, one: Reference) -> Result<(), Lost> {
+    names.relation(line, one.relation, Some(of));
     if one.target.is_none() {
         line.push_str("--> unbound ");
         match std::str::from_utf8(one.data) {

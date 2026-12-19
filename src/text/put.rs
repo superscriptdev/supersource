@@ -208,7 +208,7 @@ fn words<'a>(entry: &mut Entry<'a>, inside: Option<Kind>, kinds: &mut Kinds, mor
         let say = |why: String| Wrong { line: at, why };
         let mut line = Cursor::new(text);
         let called = Called::read(&mut line).map_err(say)?;
-        let Of::Relation(relation) = called.find(kinds, more, false).map_err(say)? else { unreachable!() };
+        let Of::Relation(relation) = called.find_at(kinds, more, kind).map_err(say)? else { unreachable!() };
         let mut data = Vec::new();
         if !line.rest().starts_with("-->") {
             let given = read(kinds, kinds.relation(relation).reads, &mut line, &[]).map_err(|(_, why)| say(why))?;

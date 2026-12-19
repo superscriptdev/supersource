@@ -165,7 +165,7 @@ pub fn check(call: &mut Call) -> Done {
             call.say(format!("  and {} more, which `--all` shows", some.len() - most));
         }
     }
-    let is_wrong = |what: What| matches!(what, What::Payload | What::Data | What::Twice | What::Lost);
+    let is_wrong = |what: What| matches!(what, What::Payload | What::Data | What::Twice | What::Target | What::Lost);
     let wrong = found.iter().filter(|one| is_wrong(one.what)).count();
     let verdict = match (damage.is_empty(), wrong) {
         (true, 0) if !missing.is_empty() => "and nothing wrong in what is here".to_string(),

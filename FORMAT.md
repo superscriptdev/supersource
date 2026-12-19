@@ -290,6 +290,7 @@ identity uvar library + 1 · uvar number, or 0 alone for none
 | 18 | text |
 | 19 | bytes |
 | 20 · `type` | a list of that type |
+| 21 | a reference to a node |
 
 **A record's fields lie at their offsets,** inside its `size` bytes. A record that a program lays out puts each number at a multiple of
 its own size and is as long as a multiple of the largest, which `align` gives. One made for another program's bytes may put them
@@ -303,6 +304,10 @@ an enum with such fields, or with a body, lies in no other, so a field that hold
 since a field and a kind are both known by a library and a number. Its payload is the value: a text, bytes or a list as the body of a
 record that has nothing else, and a record or an enum as it is. A list whose items have no fixed size, or take no bytes, is a node of the
 field for each item, in their order.
+
+**A field that holds a reference is a reference of the record's node.** Its relation is the field, as a node's kind is above, and its target
+is the value. A list of references is one for each, in their order. A record with such a field has it outside its bytes, so it lies in no
+other either.
 
 **An enum's** `tag` is the number type of its value. Where its cases hold fields, they are a record that starts at `room`, and a
 case names the record by its place in the list plus one, or 0 when it holds none.
@@ -323,16 +328,17 @@ What a field `says` beyond that is a set of bits, and what each brings follows i
 | 512 | a note about it | `text` |
 | 1024 | its number in another system | `uvar` |
 | 2048 | it is a node of its own, which text, bytes and a list that are not the body are without it | |
+| 4096 | it is a reference to nodes of one kind | the `identity` of the kind |
 
 The bytes of one are as many as a number takes, as a type of 16 says, or as the `size` of a record or an enum, and for a list those of
-an item. A text and bytes have no such value.
+an item. A text, bytes and a reference have no such value.
 
 A record's `facts` are two bits.
 
 - **1: its fields change as one,** so a merge takes it whole.
 - **2: any of its fields may be unset.** The record begins with a bit for each of its fields, in their order and from the lowest bit of
   the first byte up, which is 1 when the field is set. Its fields lie after those bytes. The bytes of an unset field are zero. The bit
-  of a field that is a node of its own is zero, since the node is there or isn't. So a record that changes one field of another says
+  of a field that is a node of its own or a reference is zero, since that is there or isn't. So a record that changes one field of another says
   that field alone.
 
 A flat field names a shape that comes before its own record in the list, so no record lies inside itself. A list may name any
@@ -341,7 +347,7 @@ shape.
 ### What a layout's hash is
 
 Two shapes that lay their bytes out alike have one hash. It is the SHA-256 of this, with only those fields of a record that lie in
-the payload, since a field that is a node of its own has no place in the bytes:
+the payload, since a field that is a node of its own or a reference has no place in the bytes:
 
 ```text
 record   u8 1 · u8 may be unset · uvar size · list of fields:  text name · type · uvar offset · uvar count · u8 (body ? 1 : 0) + (0 to 1 ? 2 : 0)
@@ -372,11 +378,12 @@ them as it does any other. With them a source declares the records of its own ki
 | 13 | `external` | `node` u64 at 0 |
 
 A field has a `default` of -1 for `offset` and `number` and of 1 for `count`. Every other number and truth of the kinds 1, 2, 3 and
-5 is usually 0.
+5 has 0.
 
 | Number | Relation | From | To |
 |---|---|---|---|
 | 1 | `holds` | a field, a kind or a relation | the record or the enum it holds |
+| | | a field that holds a reference | the kind of the nodes it points at, where it is for one kind |
 | | | a record | one whose fields it begins with |
 | 2 | `side` | a field that is a grid | a field with the length of a side, the rows first |
 | 3 | `of` | an `external` node | the dependency its node is in |
@@ -389,7 +396,7 @@ case's. The identity of a kind, a relation, a record, an enum, a case and a fiel
 number of its node, so a rename or a move leaves it the one it is.
 
 A field that is a node of its own is a kind of that identity too, called what the field is. A node holds one of it at most, unless it
-is a list with a node for each item.
+is a list with a node for each item. A field that holds a reference is a relation of that identity in the same way.
 
 A field's `holds` is the number of its type, where 17 is the record or the enum its reference `holds` names. `lists` is how many
 lists it is in, `raw` how many bytes a type of 16 has, and `number` its number in another system, or -1.
@@ -401,7 +408,7 @@ A kind or a relation without the reference `holds` has no bytes. Where that refe
 - A field with an `offset` of -1 lies at the next multiple of what its type aligns to, after the field before it. The first one lies
   after the bits of a record whose fields may be unset. A number aligns to its size, a record and an enum to their `align`, and
   anything else to 1.
-- A field that is a node of its own has no offset. One that holds a record or an enum with such fields is one without saying so.
+- A field that is a node of its own or a reference has no offset. One that holds a record or an enum with such fields is one without saying so.
 - A record with an `align` of 0 aligns to the most that a field in its bytes does, its body's items included, and one with a `size` of
   0 ends at the next multiple of that after its last field.
 - An enum with a `tag` of 0 has the first of `u8`, `i8`, `u16`, `i16`, `u32`, `i32` and `i64` that has every value. With a `size` of 0,

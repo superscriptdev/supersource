@@ -53,15 +53,26 @@ impl<'a> Names<'a> {
         called(out, about, is_alone);
     }
 
-    pub fn relation(&self, out: &mut String, relation: Relation) {
+    /// `of` is the kind of the node that has the reference.
+    pub fn relation(&self, out: &mut String, relation: Relation, of: Option<Kind>) {
         let about = self.kinds.relation(relation);
-        called(out, about, self.relation[about.name.as_str()] == 1);
+        let is_alone = match of.and_then(|of| reference_field(self.kinds, of, &about.name)) {
+            Some(field) => field == about.identity,
+            None => self.relation[about.name.as_str()] == 1,
+        };
+        called(out, about, is_alone);
     }
 }
 
 /// The field of a kind's record that has a name and is a node of its own.
 fn field(kinds: &Kinds, kind: Kind, name: &str) -> Option<Identity> {
     let fields = kinds.fields_apart(kinds.kind(kind).reads);
+    fields.into_iter().find(|field| field.name == name).and_then(|field| field.identity)
+}
+
+/// The field of a kind's record that has a name and is a reference.
+fn reference_field(kinds: &Kinds, kind: Kind, name: &str) -> Option<Identity> {
+    let fields = kinds.reference_fields(kinds.kind(kind).reads);
     fields.into_iter().find(|field| field.name == name).and_then(|field| field.identity)
 }
 
@@ -98,6 +109,14 @@ impl Called {
             self.identity = inside.and_then(|inside| field(kinds, inside, &self.name));
         }
         self.find(kinds, more, true)
+    }
+
+    /// The relation it is at a node of the kind `of`, whose fields come first.
+    fn find_at(mut self, kinds: &mut Kinds, more: &[&Kinds], of: Kind) -> Result<Of, String> {
+        if self.identity.is_none() {
+            self.identity = reference_field(kinds, of, &self.name);
+        }
+        self.find(kinds, more, false)
     }
 
     /// The kind or the relation it is, taken over from one of `more` when the source has none like it.

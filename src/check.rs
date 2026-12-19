@@ -2,7 +2,7 @@
 //! may be short of a lot. Each finding names the node it is about, and what to make of it is the caller's.
 
 use crate::kinds::shape::{Field, Number, Record, Shape, Type, size_of};
-use crate::kinds::{Identity, Kinds, Reads, facts};
+use crate::kinds::{Identity, Kinds, Reads, Relation, facts};
 use crate::source::{CHUNK, Held, Lost};
 use crate::{Id, Payload, Source, external, own};
 use std::borrow::Cow;
@@ -24,16 +24,27 @@ pub enum What {
     Twice,
     /// Something is not there that has to be.
     Missing,
+    /// A field points at a node of another kind than it says.
+    Target,
     /// The bytes lie in a file that can't be read.
     Lost,
 }
 
 impl What {
-    pub const ALL: [What; 8] =
-        [What::Dangling, What::Unbound, What::Unknown, What::Payload, What::Data, What::Twice, What::Missing, What::Lost];
+    pub const ALL: [What; 9] = [
+        What::Dangling,
+        What::Unbound,
+        What::Unknown,
+        What::Payload,
+        What::Data,
+        What::Twice,
+        What::Missing,
+        What::Target,
+        What::Lost,
+    ];
 
     pub fn word(self) -> &'static str {
-        ["dangling", "unbound", "unknown", "payload", "data", "twice", "missing", "lost"][self as usize]
+        ["dangling", "unbound", "unknown", "payload", "data", "twice", "missing", "target", "lost"][self as usize]
     }
 }
 
@@ -62,6 +73,7 @@ fn check_each(source: &Source, ids: impl Iterator<Item = Id>) -> Vec<Finding> {
     let mut bytes = Bytes::new(kinds);
     // What has to be in each kind's nodes.
     let needs: Vec<Vec<(Identity, &str)>> = kinds.kinds().iter().map(|about| needed(kinds, about.reads)).collect();
+    let points: Vec<Vec<Points>> = kinds.kinds().iter().map(|about| points(kinds, about.reads)).collect();
     for id in ids.filter(|&id| source.held(id) == Held::Here) {
         let mut say = |reference, what, why: String| found.push(Finding { node: id, reference, what, why });
         let kind = source.kind(id).unwrap();
@@ -98,6 +110,28 @@ fn check_each(source: &Source, ids: impl Iterator<Item = Id>) -> Vec<Finding> {
                 say(None, What::Missing, format!("`{}` has no `{word}`", about.name));
             }
         }
+        for field in &points[kind.0 as usize] {
+            let mine = || source.references(id).enumerate().filter(|(_, one)| Some(one.relation) == field.relation);
+            if field.is_required && mine().next().is_none() {
+                say(None, What::Missing, format!("`{}` has no `{}`", about.name, field.name));
+            }
+            if let Some((at, _)) = mine().nth(1).filter(|_| !field.is_list) {
+                say(Some(at), What::Twice, format!("`{}` has another `{}` already", about.name, field.name));
+            }
+            let Some(to) = field.to else { continue };
+            for (at, one) in mine() {
+                // A node that stands for one in another source doesn't say which kind that one has.
+                let Some(its) = source.kind(one.target).filter(|_| own::kind(source, one.target) != own::EXTERNAL) else {
+                    continue;
+                };
+                if kinds.kind(its).identity != to {
+                    let wanted = kinds.find(to).map_or("another kind".to_string(), |to| format!("a `{}`", kinds.kind(to).name));
+                    let why =
+                        format!("`{}` points at {}, a `{}`, and is for {wanted}", field.name, one.target, kinds.kind(its).name);
+                    say(Some(at), What::Target, why);
+                }
+            }
+        }
         let mut met = Vec::new();
         for child in source.children(id) {
             let kind = source.kind(child).unwrap();
@@ -113,6 +147,29 @@ fn check_each(source: &Source, ids: impl Iterator<Item = Id>) -> Vec<Finding> {
         }
     }
     found
+}
+
+/// A field that is a reference, by the relation it is.
+struct Points<'a> {
+    name: &'a str,
+    relation: Option<Relation>,
+    to: Option<Identity>,
+    is_list: bool,
+    is_required: bool,
+}
+
+fn points(kinds: &Kinds, reads: Reads) -> Vec<Points<'_>> {
+    // An enum may be a case that lacks the field.
+    let is_enum = matches!(reads, Reads::Shape(at) if matches!(kinds.shapes()[at as usize], Shape::Enum(_)));
+    let fields = kinds.reference_fields(reads).into_iter();
+    let fields = fields.map(|field| Points {
+        name: &field.name,
+        relation: field.identity.and_then(|identity| kinds.find_relation(identity)),
+        to: field.says.to,
+        is_list: field.holds != Type::Reference,
+        is_required: field.says.required && !is_enum,
+    });
+    fields.collect()
 }
 
 /// The fields of a record that are nodes of their own and have to be there.
