@@ -6,8 +6,8 @@
 mod bytes;
 mod compare;
 mod file;
+mod graft;
 mod merge;
-
 mod payload;
 pub mod regions;
 
@@ -18,6 +18,7 @@ pub use bytes::Known;
 pub(crate) use compare::among;
 pub use compare::between;
 pub use file::{Changes, Over};
+pub use graft::graft;
 pub use merge::{Decision, How, Merged, What, merge};
 use std::fmt;
 

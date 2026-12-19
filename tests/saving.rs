@@ -419,3 +419,43 @@ fn a_file_says_which_files_of_other_programs_hold_a_state_of_it() {
     assert_eq!(back.foreign[0].1, picture);
     assert_ne!(back.foreign[0].0, back.state(), "the picture is of the state before");
 }
+
+#[test]
+fn a_save_over_one_that_another_made_is_refused_and_both_at_once_lose_nothing() {
+    let folder = std::env::temp_dir().join(format!("supersource-alone-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("shared.ss");
+    let source = common::empty(1);
+    file::create(&path, &source, How::default()).unwrap();
+    let (mut one, mut first) = File::read(&path).unwrap();
+    let (mut two, mut second) = File::read(&path).unwrap();
+    first.set_payload(first.root(), b"first").unwrap();
+    second.set_payload(second.root(), b"second").unwrap();
+    one.save(&mut first, How::default()).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    assert_eq!(two.save(&mut second, How::default()), Err(file::Failed::Newer));
+    assert_eq!(two.compact(How::default()), Err(file::Failed::Newer));
+    assert!(std::fs::read(&path).unwrap() == bytes);
+    one.compact(How::default()).unwrap();
+    first.set_payload(first.root(), b"again").unwrap();
+    one.save(&mut first, How::default()).unwrap();
+
+    // Eight writers, each of which reads again and goes on until its child is in.
+    let writers = |name: u8| {
+        for turn in 0..6u8 {
+            loop {
+                let (mut file, mut source) = File::read(&path).unwrap();
+                source.add_last(source.root(), common::FOLDER, &[name, turn]).unwrap();
+                match file.save(&mut source, How::default()) {
+                    Ok(_) => break,
+                    Err(file::Failed::Newer) => {}
+                    Err(why) => panic!("{why}"),
+                }
+            }
+        }
+    };
+    std::thread::scope(|scope| (b'a'..=b'h').for_each(|name| drop(scope.spawn(move || writers(name)))));
+    let (_, source) = File::read(&path).unwrap();
+    assert_eq!(source.children(source.root()).len(), 8 * 6);
+    std::fs::remove_dir_all(&folder).unwrap();
+}

@@ -39,7 +39,9 @@ impl File {
             let bytes = self.copy_bytes(how, &|_| Keep::Whole)?;
             return self.moved_to(Store::Memory(bytes));
         };
+        let alone = self.alone(&path)?;
         self.copy(&path, how, &|_| Keep::Whole)?;
+        drop(alone);
         self.moved_to(Store::Disk(std::fs::File::open(&path)?))
     }
 
@@ -50,7 +52,7 @@ impl File {
         let parts = self.index.parts.iter().zip(&file.index.parts);
         let parts = parts.map(|(old, new)| Part { place: new.place, pieces: new.pieces.clone(), ..old.clone() }).collect();
         self.index = Index::new(file.index.store.clone(), parts);
-        (self.slot, self.head) = (file.slot, file.head);
+        (self.slot, self.newest, self.head, self.fell_back) = (file.slot, file.slot, file.head, false);
         Ok(())
     }
 

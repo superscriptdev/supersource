@@ -5,6 +5,7 @@
 //! the file and leaves unread parts as they are, and [`create`] writes a file whole. [`File::copy`] makes one that holds some of
 //! the parts.
 
+mod alone;
 mod beside;
 mod block;
 mod copy;
@@ -26,7 +27,7 @@ pub(crate) use parts::Index;
 use parts::{renumber, stand_ins};
 use std::collections::HashMap;
 use std::fmt;
-use std::io::{Seek, SeekFrom, Write};
+use std::io::{Read as _, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 pub use store::{Place, Store};
@@ -71,6 +72,8 @@ pub enum Failed {
     Version(u16),
     Lost(Lost),
     Refused(Refused),
+    /// Another program saved into the file after this one opened it, so it holds work that a save would leave out.
+    Newer,
     System(String),
 }
 
@@ -81,6 +84,7 @@ impl fmt::Display for Failed {
             Failed::Version(version) => write!(f, "it is of version {version}, and this program reads {}", index::MAJOR),
             Failed::Lost(lost) => lost.fmt(f),
             Failed::Refused(refused) => refused.fmt(f),
+            Failed::Newer => f.write_str("another program has saved into it since it was opened, so nothing was written"),
             Failed::System(why) => f.write_str(why),
         }
     }
@@ -168,6 +172,8 @@ pub struct File {
     index: Arc<Index>,
     path: Option<PathBuf>,
     slot: Slot,
+    /// The newest slot of the file when it was opened or saved, which is another than its own where the newest head is damaged.
+    newest: Slot,
     head: Head,
     /// The kinds that the index names, by the numbers it has for them.
     kinds: Kinds,
@@ -216,10 +222,12 @@ impl File {
         let header = store.at(0, index::HEADER as u64)?;
         let store = Arc::new(store);
         let mut why = Failed::from(Corrupt("neither of its slots names a head".into()));
-        for (place, slot) in index::slots(&header).into_iter().enumerate() {
+        let slots = index::slots(&header);
+        let Some(&newest) = slots.first() else { return Err(why) };
+        for (place, slot) in slots.into_iter().enumerate() {
             match File::at(&store, slot) {
                 Ok((mut file, source)) => {
-                    file.fell_back = place > 0;
+                    (file.fell_back, file.newest) = (place > 0, newest);
                     return Ok((file, source));
                 }
                 // The newest is what a reader wants to hear about, when the other one fails as well.
@@ -245,7 +253,7 @@ impl File {
             foreign = read_foreign(&store.read(place)?)?;
         }
         let (saved, clock) = (source.tag.number(), source.clock);
-        Ok((File { index, path: None, slot, head, kinds, foreign, saved, clock, fell_back: false }, source))
+        Ok((File { index, path: None, slot, newest: slot, head, kinds, foreign, saved, clock, fell_back: false }, source))
     }
 
     /// Every part, in the order of the source.
@@ -305,7 +313,7 @@ impl File {
         let (made, kinds, slot, added, store);
         match (&self.path, &*self.index.store) {
             (Some(path), _) => {
-                let mut to = std::fs::OpenOptions::new().write(true).open(path)?;
+                let mut to = self.alone(path)?;
                 let start = to.seek(SeekFrom::End(0))?;
                 (made, kinds, slot, added) = finish(self, &mut to, start)?;
                 if let Some(slot) = slot {
@@ -331,9 +339,20 @@ impl File {
         // The numbers of kinds are those of the source that was saved, also where the file has nothing new.
         (self.head, self.kinds, self.index) = (made.head, kinds, Index::new(store, made.parts));
         if let Some(slot) = slot {
-            (self.slot, self.fell_back) = (slot, false);
+            (self.slot, self.newest, self.fell_back) = (slot, slot, false);
         }
         Ok(added)
+    }
+
+    /// The file to write into, which no other program does until it is closed, and none has since this one read it.
+    fn alone(&self, path: &Path) -> Result<std::fs::File, Failed> {
+        let mut file = alone::to_write(path)?;
+        let mut header = [0; index::HEADER];
+        let is_read = file.read_exact(&mut header).is_ok();
+        if !is_read || index::slots(&header).first() != Some(&self.newest) {
+            return Err(Failed::Newer);
+        }
+        Ok(file)
     }
 
     /// How many bytes of the file nothing uses, since saves wrote other blocks in their place. A file written whole has none.

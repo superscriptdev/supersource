@@ -3,10 +3,10 @@
 mod common;
 
 use common::{BYTES, ByHand, Chance, FOLDER, PLACE, TAG, edit, empty, made, same};
-use supersource::change::{Change, Changes, Known, Note, Over, Step, between};
+use supersource::change::{Change, Changes, Known, Note, Over, Step, between, graft};
 use supersource::kinds::shape::{Field, Number, Record, Shape, Type};
 use supersource::kinds::{Name, Of, Reads, facts};
-use supersource::{Id, Kind, Relation, Source, SourceId, file};
+use supersource::{Id, Kind, Relation, Source, SourceId, file, file::state, tree};
 
 #[test]
 fn the_step_between_two_states_makes_the_second_and_takes_itself_back() {
@@ -240,4 +240,66 @@ fn a_file_of_changes_holds_every_step_that_was_written_whole() {
     }
     assert!(file::File::open(&path).is_err());
     std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn a_part_of_one_state_goes_into_another_under_its_ids() {
+    let mut chance = Chance::new(95);
+    for _ in 0..40 {
+        let mut common = empty(1);
+        let mut by_hand = ByHand::of(&common);
+        edit(&mut common, &mut by_hand, &mut chance, 150);
+        let (mut into, mut from) = (common.clone(), common.clone());
+        edit(&mut into, &mut by_hand.clone(), &mut chance, 20);
+        edit(&mut from, &mut by_hand.clone(), &mut chance, 20);
+        let mut made = 0;
+        let ids: Vec<Id> = from.walk(from.root()).skip(1).collect();
+        for _ in 0..60 {
+            let root = chance.one(&ids);
+            let before = into.clone();
+            match graft(&mut into, &from, &[root]) {
+                Ok(step) => {
+                    made += 1;
+                    assert_eq!(tree::hash(&into, root).unwrap(), tree::hash(&from, root).unwrap());
+                    assert_eq!(into.parent(root), from.parent(root));
+                    // What is neither the part nor was it is as before.
+                    let part: Vec<Id> = from.walk(root).chain(before.walk(root)).collect();
+                    for id in before.walk(before.root()).filter(|id| !part.contains(id)) {
+                        assert!(into.payload(id) == before.payload(id) && into.parent(id) == before.parent(id));
+                    }
+                    let back = before.clone();
+                    let mut again = back.clone();
+                    step.apply(&mut again).unwrap();
+                    assert_eq!(state(&again).unwrap(), state(&into).unwrap());
+                }
+                Err(why) => {
+                    assert!(!why.is_empty());
+                    assert_eq!(state(&into).unwrap(), state(&before).unwrap());
+                }
+            }
+        }
+        assert!(made > 5, "{made} of 60");
+    }
+}
+
+#[test]
+fn a_part_that_would_leave_something_dangling_is_refused_with_every_reason() {
+    let mut into = empty(1);
+    let root = into.root();
+    let add = |source: &mut Source, under: Id, text: &str| source.add_last(under, FOLDER, text.as_bytes()).unwrap();
+    let (one, two) = (add(&mut into, root, "one"), add(&mut into, root, "two"));
+    let inside = add(&mut into, one, "inside");
+    let mut from = into.clone();
+    let new = add(&mut from, two, "new");
+    from.connect(one, 0, Relation(0), new, &[]).unwrap();
+    from.delete(inside).unwrap();
+    into.connect(two, 0, Relation(0), inside, &[]).unwrap();
+    let why = graft(&mut into, &from, &[one]).unwrap_err();
+    assert_eq!(why, [format!("{one} points at {new}, which is not there"), format!("{two} points at {inside}, which would go")]);
+    assert!(graft(&mut into, &from, &[new, new]).unwrap_err()[0].contains("named twice"));
+    assert!(graft(&mut into, &from, &[Id::new(99)]).unwrap_err()[0].contains("neither"));
+    assert!(graft(&mut into, &empty(2), &[one]).unwrap_err()[0].contains("two sources"));
+    // With both of them nothing is left dangling.
+    graft(&mut into, &from, &[one, two]).unwrap();
+    assert_eq!(state(&into).unwrap(), state(&from).unwrap());
 }

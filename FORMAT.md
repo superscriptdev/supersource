@@ -72,6 +72,9 @@ damaged.
 A save that appends writes its blocks, pages and head after everything in the file and flushes them to the disk. It then
 writes the slot that does not hold the newest generation, with the next one, and flushes again.
 
+One program saves at a time, while others read on. Before it writes, it looks whether the newest slot is still the one it read. When
+it is another, the file holds work that this program has not seen, and it writes nothing.
+
 ## A place
 
 A head and a page name other blocks by a place:
