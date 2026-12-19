@@ -133,8 +133,8 @@ Every node has a **weight**: 16, and 8 for each reference, and the bytes of its 
 A node that has children is **open** when it and everything under it weigh more than 65,536 together. An open node lies in a block
 apart from its children. Any other node lies in one block with all that is under it.
 
-The children of an open node are put into **groups**, in their order, and each group is a block. A group ends before a child when
-one of these holds:
+The children of an open node are put into **groups**, in their order, and each group is a block. A group that has a child ends before
+the next one when one of these holds:
 
 - the group weighs more than 65,536 with the child in it. A child that is open counts its own weight alone
 - the group weighs at least 16,384 without the child, and the child's id times `9E3779B97F4A7C15` (hexadecimal, in 64 bits that
@@ -147,8 +147,12 @@ The root is a group of its own, with no parent.
 
 ## A block of nodes
 
-A block holds one group: the nodes in it, called its **tops**, and under each that is not open everything it holds. The nodes are
-in order, a parent before its children.
+A block holds one group: the nodes in it, called its **tops**, and under each that is not open everything it holds. The nodes are in
+order: a top, then its first child with all that is under that, then its second child, and so on, and then the next top. A node's
+**place** is how many come before it. So each node says with its number of children which of those after it are its own, and one that is
+nobody's child is a top.
+
+Every list that a place below points into is the block's own.
 
 ```text
 u8 1
@@ -157,7 +161,7 @@ uvar tops                         how many there are
 list of libraries:   id
 list of kinds:       uvar library · u64 number · uvar size
 list of relations:   uvar library · u64 number
-list of others:      uvar, the id of a node outside the block that a reference here names, less the one before it, rising
+list of others:      uvar, the id of a node outside the block that a reference here names, less the one before it (0 before the first), rising
 uvar nodes                        how many the block holds
 ids                               for each node: svar, its id less the id before it (0 before the first)
 nodes                             for each node:
@@ -168,14 +172,14 @@ nodes                             for each node:
 targets                           for each reference that is bound: uvar, its target's place among the block's nodes · 2,
                                   or its place in the list of others · 2 + 1
 data                              for each reference with data: uvar length, and the bytes
-lengths                           for each node whose kind's size is 0: uvar, its length · 2 + (large ? 1 : 0)
-payloads                          kind by kind as the list has them, and node by node within each
+lengths                           for each node whose kind's size is 0: uvar, the length of its payload · 2 + (large ? 1 : 0)
+payloads                          kind by kind as the list has them, and node by node within each: the bytes, or a large one's hashes
 ```
 
 - **A kind and a relation are listed** in the order they are first met, going through the nodes. **A library is listed** in the order
   the list of kinds and then the list of relations first name it.
 - **A kind's size** is one more than the length of its payloads when all of them in this block are as long as each other and none is
-  large. Otherwise it is 0, and each length is written.
+  large. A kind whose payloads are empty has the size 1. Otherwise it is 0, and each length is written.
 - **The payloads of one kind lie together,** so a reader can copy them into a table of that kind at once.
 - **An open node is written with 1** in place of its number of children. Its children are the tops of the blocks whose parent it is,
   in the order the index has them.
@@ -184,7 +188,8 @@ payloads                          kind by kind as the list has them, and node by
 ### Large payloads
 
 A payload of more than 65,536 bytes is large. It is cut into pieces of 1,048,576 bytes, the last one shorter, and each piece is a
-block of nothing but those bytes. In the payload's place the node's block has the hash of each piece, 32 bytes each, in order.
+block of nothing but those bytes. In the payload's place the node's block has the hash of each piece, 32 bytes each, in order. The
+length that the block writes is the payload's own, so a payload of 1,500,000 bytes has that length and 64 bytes of hashes.
 
 The pieces of one payload that the index lists for the first time lie one after another in a file that is written whole and not
 compressed, so a program can map such a payload and read it as one run.
@@ -244,8 +249,8 @@ list of relations:   uvar library · u64 number · text label · u8 has · …
 
 The list holds the kinds that a node of this source has and the relations that a reference has, and no other.
 
-`has` is 0 when nothing is said of its bytes, 1 with the hash of its [layout](#what-a-layouts-hash-is), and 2 with a `uvar`, the
-place of its shape in the list.
+`has` is 0, with no more after it, when nothing is said of its bytes. It is 1 when the hash of its [layout](#what-a-layouts-hash-is)
+follows, and 2 when a `uvar` follows, which is the place of its shape in the list of this block.
 
 | `described` | Every kind and relation has |
 |---|---|
@@ -309,7 +314,7 @@ What a field `says` beyond that is a set of bits, and what each brings follows i
 |---|---|---|
 | 1 | it is the body | |
 | 2 | its number stands for 0 to 1, or -1 to 1 when it has a sign | |
-| 4 | its usual value | as many bytes as the field covers |
+| 4 | its usual value | the bytes of one, as many times as its `count` |
 | 8 | its least value | the bytes of one |
 | 16 | its greatest value | the bytes of one |
 | 32 | its sides, for a list that is a grid read row by row | a list of fields of this record, each a `uvar` |
@@ -319,6 +324,9 @@ What a field `says` beyond that is a set of bits, and what each brings follows i
 | 512 | a note about it | `text` |
 | 1024 | its number in another system | `uvar` |
 | 2048 | it is a node of its own, which text, bytes and a list that are not the body are without it | |
+
+The bytes of one are as many as a number takes, as a type of 16 says, or as the `size` of a record or a choice, and for a list those of
+an item. A text and bytes have no such value.
 
 A record's `facts` are two bits.
 
@@ -427,6 +435,9 @@ for each kind a node has, by library and number:          id library · u64 numb
 for each relation a reference has, the same way
 ```
 
+The kinds are in the order of their library's 16 bytes, compared from the first, and within a library in that of their numbers. One
+that no node has any more is not among them.
+
 It follows from the index and the kinds alone, so a copy that holds some of a source's blocks still says which state it is of.
 Compression, how much a file says about its kinds, labels, notes and dead blocks leave it as it is.
 
@@ -464,10 +475,11 @@ list of changes
 ```
 
 A **payload** here is a `uvar` length and the bytes. A **place** is 0 for the end, or 1 more than the number of children, or of
-references, that come before it. A **note** says what the step was, for whoever made it, in a kind of theirs.
+references, that come before it. Where there are fewer than that, it is the end. A **note** says what the step was, for whoever made it, in a kind of theirs.
 
-Each change but the last two begins with its number, as `u8`, and the node it is about, as a `svar` from the node of the change
-before it (0 before the first). Another node in it is written as a `svar` from its own.
+Each change begins with its number, as `u8`. Then comes the node it is about, as a `svar` less the node of the last change that had one (0
+before the first). Changes 11 and 12 are about no node and have none. Another node in a change, such as a parent or a target, is written
+as a `svar` less the change's own node.
 
 | | Change | Follows |
 |---|---|---|
@@ -485,6 +497,9 @@ before it (0 before the first). Another node in it is written as a `svar` from i
 | 12 | something else is said of a relation | `uvar` relation, which the step's kinds describe |
 
 A program that makes a step stops at a change it can't make, such as one about a node that is gone, and takes back those before it.
+
+**The step's kinds** are read with their own list of shapes. A kind that the source lacks is taken over from there with its shape. One that
+it has stays as the source has it, until a change 11 says otherwise.
 
 A kind that the reader of a step may not know is described in the step. In [a file of changes](#a-file-of-changes) the reader knows the
 kinds and relations that the nodes and references of the state it stands on have, and those of the steps before.
@@ -540,7 +555,8 @@ A reader bounds what it takes by the bytes there are.
 | `saved` | two saves after the first, and a file of another program |
 | `torn` | the same with a damaged newest head, so it reads as the save before |
 | `some` | a copy of `many` that lacks every second part |
-| `version-2`, `other-magic`, `damaged`, `cut` | files that a reader refuses |
+| `part` | `many` with one damaged block of nodes, so the others are read |
+| `version-2`, `other-magic`, `damaged`, `cut` | files that a reader refuses. The last byte of `damaged` is in its only head |
 
 ### What a test file reads as
 

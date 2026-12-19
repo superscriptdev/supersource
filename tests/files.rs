@@ -208,6 +208,14 @@ fn make() -> Vec<(&'static str, Vec<u8>, String)> {
     }
     all.push(("some.ss", some, listed_here(&partly, file.state())));
 
+    // One block of nodes is damaged, and the index says what was in it.
+    let mut part = file::write(&many(), SMALL).unwrap();
+    let (file, _) = File::from_bytes(part.clone()).unwrap();
+    part[file.parts()[3].place.offset as usize + 20] ^= 1;
+    let mut without = File::from_bytes(part.clone()).unwrap().1;
+    assert_eq!(without.read_all().len(), 1);
+    all.push(("part.ss", part, listed_here(&without, file.state())));
+
     let refused = |bytes| (bytes, "refused\n".to_string());
     let plain = file::write(&small(), PLAIN).unwrap();
     let (mut later, mut none, mut damaged) = (plain.clone(), plain.clone(), plain.clone());
@@ -274,7 +282,7 @@ fn every_test_file_reads_as_the_text_beside_it() {
         assert_eq!(found.lines().count(), want.lines().count(), "{}", path.display());
         met += 1;
     }
-    assert_eq!(met, 13);
+    assert_eq!(met, 14);
     // What is made now reads as those do, also where a block is compressed in other bytes.
     for (name, bytes, text) in make() {
         assert!(reads_as(&bytes) == text, "{name}");
