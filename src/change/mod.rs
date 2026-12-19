@@ -8,6 +8,7 @@ mod graft;
 mod merge;
 mod payload;
 pub mod regions;
+mod rewrite;
 
 use crate::kinds::{About, Kind, Of, Relation};
 use crate::source::{Content, Payload, Refused, Source};
@@ -16,6 +17,7 @@ pub(crate) use compare::among;
 pub use compare::between;
 pub use graft::graft;
 pub use merge::{Decision, How, Merged, What, merge};
+pub use rewrite::{Rewritten, matched, rewrite};
 use std::fmt;
 
 #[derive(Clone, Debug, PartialEq)]

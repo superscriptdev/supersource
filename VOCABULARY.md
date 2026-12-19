@@ -132,6 +132,9 @@ is a **conflict**.
 
 **graft**: A tree as one state has it, put into another state under the same ids.
 
+**rewrite**: A tree read again from something without ids, put in the place of the one that was there. The nodes that are the same are
+**matched** and keep their ids.
+
 **foreign file**: A file of another program that holds a state of a source, such as a picture it was read from or is written to.
 
 ## Not the format's words

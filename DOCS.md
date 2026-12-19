@@ -313,7 +313,7 @@ text::cat(&shelf, root, Show::default(), &mut |line| println!("{line}"))?;
 | `kinds` | `Kinds`: the kinds and relations of a source with what each says, the records and enums they point at (`Shape` is either), and a payload put from one record into another |
 | `records` | the records, enums and kinds that some nodes declare, the nodes that declare them, and a source whose payloads are put into a changed declaration |
 | `file` | `File`: opening, saving, compacting, copies that hold some chunks, and the files of other programs |
-| `change` | `Step` and `Change`, the step between two states, merging and grafting |
+| `change` | `Step` and `Change`, the step between two states, merging, grafting, and a tree read again from something without ids |
 | `external` | dependencies and the nodes that stand for ones in other sources |
 | `check`, `tree`, `build` | what is not as it should be, the hash of a tree, and builds |
 | `text` | `cat` and `put` |
@@ -360,6 +360,25 @@ and its references. What one side changed is taken. Where both changed one thing
 **Nothing is lost without a decision.** A node that they changed and we deleted stays. Two new nodes under one id are two nodes, and
 `ids` says which number theirs got.
 
+### A tree read again
+
+Text, and a file that another program changed, say what a tree holds and no id in it. `change::rewrite` makes a tree of the source what was
+read, and finds which nodes are the ones that were there, so they keep their ids with everything that points at them:
+
+```rust,ignore
+// The tree that was read is a source of its own, whose ids begin where this one's end.
+let mut read = Source::new(source.id);
+read.number_from(source.next_id())?;
+let top = my_parser(text, &mut read)?;
+let done = change::rewrite(&mut source, id, &read, top)?;
+```
+
+It goes by kinds, payloads, references and children, and knows nothing of what they mean. A tree that reads the same is the same one
+wherever it went, and what changed is known by its place, its name and what it holds. **When in doubt a node is a new one,** since a
+comment on the wrong node is worse than one whose node is gone. Reading the same tree again is no step.
+
+`done.ids` says which node each of those that were read is, and `change::matched` finds the same without changing anything.
+
 ### Saving
 
 A save adds the blocks that changed at the end of the file, and then says with one small write which state is the newest. A save that is
@@ -402,7 +421,7 @@ program read or wrote them. When the source has the state of one, that file is u
 src/source/    the nodes in memory
 src/kinds/     kinds, records and enums, and a payload put into another record
 src/file/      blocks, the index, saving, copies
-src/change/    steps, comparing, merging
+src/change/    steps, comparing, merging, trees read again
 src/text/      a source as text
 src/cli/       the command line
 src/bytes/     numbers, SHA-256 and Deflate
