@@ -4,8 +4,10 @@ mod common;
 
 use common::{BYTES, ByHand, Chance, PLACE, TAG, edit, empty, is_small, made, same};
 use supersource::file::{self, Described, File, Foreign, How, Keep, Place};
+use supersource::kinds::shape::{Field, Number, Record, Shape, Type};
+use supersource::kinds::{Identity, Reads};
 use supersource::source::{Held, Lost};
-use supersource::{Hash, Id, Source};
+use supersource::{Hash, Id, Source, SourceId};
 
 const PLAIN: How = How { described: Described::Shapes, compression: 0 };
 
@@ -458,4 +460,25 @@ fn a_save_over_one_that_another_made_is_refused_and_both_at_once_lose_nothing() 
     let (_, source) = File::read(&path).unwrap();
     assert_eq!(source.children(source.root()).len(), 8 * 6);
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn the_index_says_what_a_record_calls_its_node() {
+    // A height and a name. Where any of them may be unset, the first byte says which are there.
+    for (partial, head, name) in [(false, 0, Some("a chair")), (true, 0b10, Some("a chair")), (true, 0b01, None)] {
+        let mut source = Source::new(SourceId([9; 16]));
+        let at = if partial { 8 } else { 0 };
+        let fields = vec![Field::new("height", Type::Number(Number::F64), at), Field::body("name", Type::Text)];
+        let thing = Record { name: "Thing".into(), partial, size: at + 8, align: 8, fields, ..Record::default() };
+        let shape = source.kinds.add_shape(Shape::Record(thing)).unwrap();
+        let kind = source.kinds.use_kind(Identity::new(source.id, 1), "thing");
+        source.kinds.describe(kind, 0, Reads::Shape(shape));
+        let mut payload = vec![0u8; at as usize + 8];
+        payload[0] = head;
+        payload.extend_from_slice(b"a chair");
+        let root = source.add_root(kind, &payload).unwrap();
+        assert_eq!(source.name(root), name);
+        let (file, unread) = File::from_bytes(file::write(&source, PLAIN).unwrap()).unwrap();
+        assert_eq!((file.chunks()[0].tops[0].name.as_deref(), unread.name(root)), (name, name));
+    }
 }

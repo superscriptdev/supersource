@@ -43,7 +43,7 @@ pub fn between(before: &mut Source, after: &Source) -> Result<Step, Refused> {
         }
         run.deletes()?;
     }
-    Ok(Step { note: None, changes: run.changes })
+    Ok(Step { changes: run.changes })
 }
 
 /// The step between two states that differ in some nodes alone. `ids` has each of those after the node it lies in, and `gone` has
@@ -57,7 +57,7 @@ pub(crate) fn among(before: &mut Source, after: &Source, ids: &[Id], gone: &[Id]
         run.children(id)?;
     }
     gone.iter().try_for_each(|&id| run.make(Change::Delete { id }))?;
-    Ok(Step { note: None, changes: run.changes })
+    Ok(Step { changes: run.changes })
 }
 
 struct Run<'a> {

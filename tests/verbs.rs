@@ -4,7 +4,7 @@ mod common;
 
 use common::{ByHand, Chance, edit, empty};
 use std::path::PathBuf;
-use supersource::change::{Journal, Over, between};
+use supersource::change::between;
 use supersource::file::{self, File, How};
 use supersource::{Id, Source, cli};
 
@@ -196,21 +196,9 @@ fn reading_verbs_change_nothing_and_agree_with_the_library() {
 }
 
 #[test]
-fn a_file_of_changes_a_build_and_a_compact_file_are_told_of() {
+fn a_build_and_a_compact_file_are_told_of() {
     let folder = Folder::new("others");
-    let mut source = empty(1);
-    let root = source.root();
-    let over = Over::of(&source).unwrap();
-    let path = folder.path("work.ssj");
-    let mut changes = Journal::create(&path, &source, over).unwrap();
-    let mut after = source.clone();
-    after.set_payload(root, b"another word").unwrap();
-    let step = between(&mut source, &after).unwrap();
-    changes.append(&step, &source).unwrap();
-    let said = done(&["journal", &path]);
-    assert!(said.contains("0  1 change") && said.contains("another word"), "{said}");
-
-    let path = folder.save("edited.ss", &after);
+    let path = folder.save("edited.ss", &empty(1));
     done(&["put", &path, "--text", "folder \"one\" n0"]);
     done(&["put", &path, "--text", "folder \"two\" n0"]);
     let state = done(&["hash", &path]);

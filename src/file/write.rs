@@ -168,7 +168,7 @@ pub(super) fn write_to(source: &Source, cut: &Cut, how: How, out: &mut Out, old:
     }
 
     let named = Named::by(&chunks, &source.kinds);
-    let kinds = index::write_kinds_as(&source.kinds, &named, how.described);
+    let kinds = index::write_kinds(&source.kinds, &named, how.described);
     let head = Head {
         source: source.id,
         root: source.root,

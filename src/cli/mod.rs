@@ -108,7 +108,6 @@ pub const VERBS: &[Verb] = &[
         words: (2, 2),
         does: look::diff,
     },
-    Verb { name: "journal", takes: "<journal>", about: "the steps in a journal", flags: &[], words: (1, 1), does: look::journal },
     Verb {
         name: "new",
         takes: "<file> [--root <kind>] [--text <words>] [--kinds <source>]... [--id <32 digits>]",

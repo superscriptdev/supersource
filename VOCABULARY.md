@@ -127,9 +127,6 @@ record or enum, or that with notes and units.
 
 **step**: Changes that are made together or not at all. Making one answers the step that takes it back.
 
-**journal**: Steps that stand on one state of a source. Work since the last save, work done away from others, and a proposal
-are all this.
-
 **merge**: Two states that came from one, put together. What both sides changed is a **decision**, and where they can't both stand it
 is a **conflict**.
 
@@ -141,8 +138,8 @@ is a **conflict**.
 
 These belong to what is built on Supersource. A source can hold any of them, and the format has no opinion on what they mean.
 
-- **history, commit, branch, version control**: which states are worth going back to is for an application to keep. The format
-  supplies identities, hashes, steps and merging.
+- **history, journal, commit, branch, version control**: which steps and states are worth keeping is for an application to say. The
+  format supplies identities, hashes and nodes to keep them in, and the library steps and merging.
 - **who**: who made a change, and who may.
 - **prefab, instance, override**: an original and what follows it. They are nodes with references, and what following means is for
   the application.

@@ -9,7 +9,7 @@ pub mod units;
 pub use adopt::Adopted;
 
 use crate::{Hash, SourceId};
-use shape::{Field, Shape, ShapeError};
+use shape::{Field, Shape, ShapeError, Type};
 use std::collections::{BTreeMap, HashMap};
 
 /// Who a kind, a relation, a record or a field is: the source that declares it and its number there. A
@@ -218,12 +218,23 @@ impl Kinds {
         fields
     }
 
-    /// Whether a kind's payload is text and nothing else, so it can stand for the node in a list.
+    /// Whether a kind's payload is text and nothing else.
     pub fn is_text(&self, kind: Kind) -> bool {
         match self.kind(kind).reads {
             Reads::Shape(at) => self.shapes[at as usize].is_text(),
             _ => false,
         }
+    }
+
+    /// What a payload calls its node, which is the text that its record ends in. So a list can show a node by a word.
+    pub fn name_in<'a>(&self, kind: Kind, payload: &'a [u8]) -> Option<&'a str> {
+        let Reads::Shape(at) = self.kind(kind).reads else { return None };
+        let Shape::Record(record) = &self.shapes[at as usize] else { return None };
+        let place = record.fields.iter().position(|field| field.body && field.holds == Type::Text)?;
+        if record.partial && payload.get(place / 8)? >> (place % 8) & 1 == 0 {
+            return None;
+        }
+        std::str::from_utf8(payload.get(record.size as usize..)?).ok()
     }
 }
 

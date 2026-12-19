@@ -1,12 +1,10 @@
-//! Changes to a source as things of their own: to take back, to keep in a file, to send, and to work out from two states.
+//! Changes to a source as things of their own: to take back, and to work out from two states.
 //!
 //! A [`Step`] is changes that are made together or not at all. Making one answers the step that takes it back, so undo is a list
 //! of those. What one undo covers and who may make a change belong to the program.
 
-mod bytes;
 mod compare;
 mod graft;
-mod journal;
 mod merge;
 mod payload;
 pub mod regions;
@@ -14,11 +12,9 @@ pub mod regions;
 use crate::kinds::{About, Kind, Of, Relation};
 use crate::source::{Content, Payload, Refused, Source};
 use crate::{Id, hex};
-pub use bytes::Known;
 pub(crate) use compare::among;
 pub use compare::between;
 pub use graft::graft;
-pub use journal::{Journal, Over};
 pub use merge::{Decision, How, Merged, What, merge};
 use std::fmt;
 
@@ -75,18 +71,9 @@ pub enum Change {
     },
 }
 
-/// What a step was, for whoever made it. The format keeps it and reads nothing from it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Note {
-    /// The kind that says how its bytes read.
-    pub kind: Kind,
-    pub payload: Content,
-}
-
 /// Changes that are made together or not at all.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Step {
-    pub note: Option<Note>,
     pub changes: Vec<Change>,
 }
 
@@ -123,7 +110,7 @@ impl Step {
                 }
             }
         }
-        Ok(Step { note: self.note.clone(), changes: back.into_iter().rev().flatten().collect() })
+        Ok(Step { changes: back.into_iter().rev().flatten().collect() })
     }
 }
 

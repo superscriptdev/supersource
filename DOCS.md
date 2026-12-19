@@ -249,7 +249,6 @@ Nothing is saved when a line can't be read or a payload is not what its kind say
 | `hash <file> [n]` | the hash of its state, or of the tree under a node |
 | `list <file>` | every node as a line, to compare two programs that read it |
 | `diff <before> <after>` | the changes that make one state another |
-| `journal <journal>` | the steps in it |
 | `new <file> [--root kind] [--kinds source]` | a new source |
 | `put <file> <text file>` | makes it read as a text says |
 | `migrate <file> [library...]` | puts every payload into the records that are declared now |
@@ -303,7 +302,7 @@ text::cat(&shelf, root, Show::default(), &mut |line| println!("{line}"))?;
 | `kinds` | `Kinds`: the kinds and relations of a source with what each says, the records and enums they point at (`Shape` is either), and a payload put from one record into another |
 | `records` | the records, enums and kinds that some nodes declare, the nodes that declare them, and a source whose payloads are put into a changed declaration |
 | `file` | `File`: opening, saving, compacting, copies that hold some chunks, and the files of other programs |
-| `change` | `Step` and `Change`, the step between two states, merging, grafting and files of changes |
+| `change` | `Step` and `Change`, the step between two states, merging and grafting |
 | `external` | dependencies and the nodes that stand for ones in other sources |
 | `check`, `tree`, `build` | what is not as it should be, the hash of a tree, and builds |
 | `text` | `cat` and `put` |
@@ -339,6 +338,8 @@ assert!(merged.decisions.is_empty());
 ```
 
 An editor keeps the steps it gets back as its undo. How many of them are one press of undo, and whose, is the editor's.
+A step names kinds by their place in the source it was made in, so it is for that source and for copies made since. Between others, the
+states are compared or merged.
 
 Comparing matches nothing, since an id names the same node in both states. A text that changed is told word by word, a record field by
 field and a list item by item, so a small change of a large payload is a small step.
@@ -348,9 +349,6 @@ and its references. What one side changed is taken. Where both changed one thing
 **Nothing is lost without a decision.** A node that they changed and we deleted stays. Two new nodes under one id are two nodes, and
 `ids` says which number theirs got.
 
-`change::Changes` is a file of steps that stand on one state. It is what keeps the work since the last save, and what a person who was
-away brings along. A step that was cut short when the program stopped is left out when the file is opened.
-
 ### Saving
 
 A save adds the blocks that changed at the end of the file, and then says with one small write which state is the newest. A save that is
@@ -358,7 +356,7 @@ cut short leaves the file as it was. Chunks that nobody read are left as they ar
 writes some tens of kilobytes.
 
 One program saves at a time. A save into a file that another has saved since it was opened is `Failed::Newer`, and writes nothing. Open
-it again, take the work along as a step or merge it, and save that.
+it again, merge the work into it, and save that.
 
 Blocks that a save left behind stay in the file until `File::compact` writes it whole. Until then a source that was opened before goes on
 reading what it opened.
@@ -384,7 +382,8 @@ program read or wrote them. When the source has the state of one, that file is u
 - **What following an original means.** A prefab, a component's instance and a linked copy are nodes with a reference to the original and
   children that say what differs, which a record with `partial true` is made for.
 - **What a source may not hold.** `check` tells what is not as the records say, and a family of kinds has rules of its own.
-- **Histories.** A state's hash names a state, and a step is the way between two. Which to keep is a person's choice.
+- **Histories.** A state's hash names a state, and a step is the way between two. Which to keep is a person's choice, and a program that
+  keeps its steps, such as the work since the last save, writes them as nodes of its own kinds.
 
 ## Layout
 
@@ -392,7 +391,7 @@ program read or wrote them. When the source has the state of one, that file is u
 src/source/    the nodes in memory
 src/kinds/     kinds, records and enums, and a payload put into another record
 src/file/      blocks, the index, saving, copies
-src/change/    steps, comparing, merging, files of changes
+src/change/    steps, comparing, merging
 src/text/      a source as text
 src/cli/       the command line
 src/bytes/     numbers, SHA-256 and Deflate

@@ -24,7 +24,6 @@ use chunks::{renumber, stand_ins};
 pub use copy::Keep;
 pub use index::{Chunk, MAJOR, MINOR, Top};
 use index::{Head, Slot};
-pub(crate) use index::{read_kinds, write_kinds};
 use std::collections::HashMap;
 use std::fmt;
 use std::io::{Read as _, Seek, SeekFrom, Write};
@@ -144,7 +143,7 @@ const FOREIGN: u64 = 1;
 
 fn write_foreign(all: &[(Hash, Foreign)]) -> Vec<u8> {
     let mut w = Writer::new();
-    w.u8(7);
+    w.u8(5);
     w.uvar(all.len() as u64);
     for (state, foreign) in all {
         w.raw(&state.0);
@@ -156,7 +155,7 @@ fn write_foreign(all: &[(Hash, Foreign)]) -> Vec<u8> {
 fn read_foreign(bytes: &[u8]) -> Read<Vec<(Hash, Foreign)>> {
     let r = &mut Reader::new(bytes);
     let form = r.u8()?;
-    if form != 7 {
+    if form != 5 {
         return corrupt!("the list of other programs' files begins with {form}");
     }
     let mut all = Vec::new();

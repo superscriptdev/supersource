@@ -6,7 +6,6 @@ mod common;
 
 use common::{BYTES, Chance, FOLDER, PLACE, TAG, empty};
 use std::path::PathBuf;
-use supersource::change::{Journal, Over, Step, between};
 use supersource::external::{There, stand_for};
 use supersource::file::{self, Described, File, Foreign, How, Keep};
 use supersource::kinds::Reads;
@@ -264,9 +263,6 @@ fn every_test_file_reads_as_the_text_beside_it() {
             std::fs::write(folder.join(name), bytes).unwrap();
             std::fs::write(folder.join(name).with_extension("txt"), text).unwrap();
         }
-        let (bytes, text) = changes();
-        std::fs::write(folder.join("work.ssj"), bytes).unwrap();
-        std::fs::write(folder.join("work.txt"), text).unwrap();
     }
     let mut met = 0;
     for entry in std::fs::read_dir(&folder).unwrap() {
@@ -287,56 +283,6 @@ fn every_test_file_reads_as_the_text_beside_it() {
     for (name, bytes, text) in make() {
         assert!(reads_as(&bytes) == text, "{name}");
     }
-}
-
-/// Three steps on `small.ss`, and what each makes of it.
-fn changes() -> (Vec<u8>, String) {
-    let path = std::env::temp_dir().join(format!("supersource-work-{}.ssj", std::process::id()));
-    let mut source = small();
-    let mut file = Journal::create(&path, &source, Over::of(&source).unwrap()).unwrap();
-    let mut text = format!("state {}\n", file::state(&source).unwrap());
-    let mut step = |source: &mut Source, edit: &dyn Fn(&mut Source)| {
-        let mut after = source.clone();
-        edit(&mut after);
-        let step: Step = between(source, &after).unwrap();
-        file.append(&step, source).unwrap();
-        step.apply(source).unwrap();
-        text += &format!("state {}\n", file::state(source).unwrap());
-    };
-    step(&mut source, &|source| source.set_payload(Id::new(1), "a room, une salle".as_bytes()).unwrap());
-    step(&mut source, &|source| {
-        let new = source.add_last(Id::new(1), FOLDER, b"new").unwrap();
-        source.connect(new, 0, Relation(1), Id::new(2), &[]).unwrap();
-        source.move_to(Id::new(4), new, 0).unwrap();
-        source.delete(Id::new(5)).unwrap();
-    });
-    step(&mut source, &|source| {
-        let reads = source.kinds.kind(TAG).reads;
-        source.kinds.describe(TAG, 0, reads);
-        source.kinds.rename(TAG, "name");
-        let root = source.root();
-        source.add_last(root, TAG, &[]).unwrap();
-        source.retype(Id::new(2), BYTES).unwrap();
-    });
-    drop(file);
-    let bytes = std::fs::read(&path).unwrap();
-    std::fs::remove_file(&path).unwrap();
-    (bytes, text)
-}
-
-#[test]
-fn the_file_of_changes_makes_each_state_it_says() {
-    let folder = folder();
-    let want = std::fs::read_to_string(folder.join("work.txt")).unwrap();
-    let mut source = whole(&std::fs::read(folder.join("small.ss")).unwrap());
-    let mut states = vec![file::state(&source).unwrap()];
-    let file = Journal::open(folder.join("work.ssj")).unwrap();
-    for step in file.steps(&mut source.kinds).unwrap() {
-        step.apply(&mut source).unwrap();
-        states.push(file::state(&source).unwrap());
-    }
-    let found: String = states.iter().map(|state| format!("state {state}\n")).collect();
-    assert_eq!(found, want.replace("\r\n", "\n"));
 }
 
 #[test]

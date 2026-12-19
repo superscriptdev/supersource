@@ -149,10 +149,6 @@ impl Named {
         Named { kinds: placed(&of_kinds), relations: placed(&relations) }
     }
 
-    pub fn all(kinds: &Kinds) -> Named {
-        Named { kinds: placed(&vec![true; kinds.kinds().len()]), relations: placed(&vec![true; kinds.relations().len()]) }
-    }
-
     pub fn kinds<'a>(&'a self, kinds: &'a Kinds) -> impl Iterator<Item = &'a About> {
         kinds.kinds().iter().zip(&self.kinds).filter(|(_, at)| at.is_some()).map(|(about, _)| about)
     }
@@ -364,7 +360,7 @@ fn libraries(kinds: &Kinds, of_kinds: &[&About], shapes: &[bool]) -> Vec<SourceI
     libraries
 }
 
-pub fn write_kinds_as(kinds: &Kinds, named: &Named, described: Described) -> Vec<u8> {
+pub fn write_kinds(kinds: &Kinds, named: &Named, described: Described) -> Vec<u8> {
     let of_kinds: Vec<&About> = named.kinds(kinds).collect();
     let relations: Vec<&About> = named.relations(kinds).collect();
     let both = [&of_kinds[..], &relations[..]].concat();
@@ -427,11 +423,6 @@ pub fn write_kinds_as(kinds: &Kinds, named: &Named, described: Described) -> Vec
         }
     }
     w.bytes
-}
-
-/// The kinds with their shapes and all that is said of them, for a step.
-pub fn write_kinds(kinds: &Kinds) -> Vec<u8> {
-    write_kinds_as(kinds, &Named::all(kinds), Described::Everything)
 }
 
 pub fn read_kinds(bytes: &[u8]) -> Read<Kinds> {

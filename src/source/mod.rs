@@ -384,8 +384,8 @@ impl Source {
         self.rows[row as usize].flags & flag::APART != 0
     }
 
-    /// What the node is called where its kind holds text: its payload, or what the file's index says of a node whose chunk is
-    /// not read yet.
+    /// What the node is called: the text that its payload ends in, or what the file's index says of a node whose chunk is not read
+    /// yet. A node whose payload has no text has no name.
     pub fn name(&self, id: Id) -> Option<&str> {
         let row = self.row(id);
         if row == NO_ROW {
@@ -395,8 +395,8 @@ impl Source {
             return self.unread.tops.get(&row)?.0.as_deref();
         }
         match self.payload_at(row) {
-            Payload::Small(bytes) if self.kinds.is_text(self.rows[row as usize].kind) => std::str::from_utf8(bytes).ok(),
-            _ => None,
+            Payload::Small(bytes) => self.kinds.name_in(self.rows[row as usize].kind, bytes),
+            Payload::Large(_) => None,
         }
     }
 

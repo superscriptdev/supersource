@@ -117,7 +117,7 @@ A state of a source may lie in a file of another program too, such as a picture 
 type 1 lists those files:
 
 ```text
-u8 7
+u8 5
 list of files:   hash state · hash of the file's bytes · text where to look for it · text what read or wrote it
 ```
 
@@ -218,8 +218,9 @@ list of chunks, each:
 - **A kind and a relation here are places in the [kinds](#the-kinds)** of this file.
 - **A top's weight** is what it counts in its group by [the cut](#cutting-a-source-into-blocks), so a program can cut the source again
   without reading the chunks that did not change.
-- **A top's name** is there when its kind holds text and nothing else, and the text is at most 256 bytes: 1 and then the text.
-  Otherwise `named` is 0 and no text follows.
+- **A top's name** is the text that its record ends in, as its body. It is there when the text is at most 256 bytes: 1 and then the
+  text. Otherwise `named` is 0 and no text follows, and so it is for a body that is unset. A record, a kind and a title are then
+  found by what they are called in the index alone.
 - **A run of ids** goes from an id in the block to a later one with no id of another block between them. So the block that holds
   a node is found from its id without reading any block, and an id in no run belongs to no node.
 
@@ -457,77 +458,6 @@ uvar references, each:
 uvar children
 ```
 
-## A step
-
-A step is changes to a source that are made together or not at all. It names kinds and relations by their identity, so it means the
-same in every copy of the source.
-
-```text
-u8 5
-uvar length · the kinds           what the step says of kinds and relations, as the block in [the kinds](#the-kinds), or no bytes
-list of libraries:   id
-list of kinds:       uvar library · u64 number
-list of relations:   uvar library · u64 number
-uvar note                         0, or a kind's place in the list + 1 and then a payload
-list of changes
-```
-
-A **payload** here is a `uvar` length and the bytes. A **place** is 0 for the end, or 1 more than the number of children, or of
-references, that come before it. Where there are fewer than that, it is the end. A **note** says what the step was, for whoever made it, in a kind of theirs.
-
-Each change begins with its number, as `u8`. Then comes the node it is about, as a `svar` less the node of the last change that had one (0
-before the first). Changes 11 and 12 are about no node and have none. Another node in a change, such as a parent or a target, is written
-as a `svar` less the change's own node.
-
-| | Change | Follows |
-|---|---|---|
-| 1 | a new node | `svar` parent · place · `uvar` kind · payload |
-| 2 | a new root | `uvar` kind · payload |
-| 3 | the node goes, with everything under it | |
-| 4 | it moves under another node, or to another place | `svar` parent · place, once it is taken out of where it was |
-| 5 | it gets another kind | `uvar` kind |
-| 6 | it gets another payload | payload |
-| 7 | some of its bytes become others | `uvar` at · `uvar` how many go · payload |
-| 8 | a new reference | place · `uvar` relation · `svar` target · payload |
-| 9 | a new reference that is unbound | place · `uvar` relation · payload |
-| 10 | a reference goes | `uvar` how many come before it |
-| 11 | something else is said of a kind | `uvar` kind, which the step's kinds describe |
-| 12 | something else is said of a relation | `uvar` relation, which the step's kinds describe |
-
-A program that makes a step stops at a change it can't make, such as one about a node that is gone, and takes back those before it.
-
-**The step's kinds** are read with their own list of shapes. A kind that the source lacks is taken over from there with its shape. One that
-it has stays as the source has it, until a change 11 says otherwise.
-
-A kind that the reader of a step may not know is described in the step. In [a journal](#a-journal) the reader knows the
-kinds and relations that the nodes and references of the state it stands on have, and those of the steps before.
-
-## A journal
-
-Steps that stand on one state of a source lie in a file of their own. It holds the work since a save, work that was done apart from the
-others, or a proposal.
-
-```text
-header   8F 53 53 4A 4C 0D 0A 1A · u16 1 · u16 0 · u32 0
-frames   the first is what the steps stand on, and each after it is a step
-frame    u64 length · the first 8 bytes of the SHA-256 of the bytes · the bytes
-```
-
-What the steps stand on is:
-
-```text
-u8 6 · id source · hash state · u8 from a file
-when it is from a file:   hash of the file's bytes · text where to look for it · text what read it
-```
-
-The state's hash is [a state's hash](#what-a-states-hash-is), and the steps are made in the source only when it is in that state. **A state
-that was read from another program's file,** such as a picture, lies in no source. The file's hash then says which bytes it was, and
-what read it says which program, with its version, makes that state of them.
-
-A step is added after the last, and nothing before it changes. A reader stops at the first frame that is cut short or fails its check,
-and a program that adds a step there cuts the file to that place first. So a program that stops while it writes loses the step it was
-writing and none before it.
-
 ## Reading bytes from anyone
 
 A reader bounds what it takes by the bytes there are.
@@ -570,5 +500,3 @@ That is its id, `in` and the node it lies in or `none`, `is` and its kind as the
 hexadecimal digits, the ids of its children in their order, and its references. A payload of more than 64 bytes is written as its
 length, `bytes` and its SHA-256. An empty one leaves its place empty, so two spaces follow the kind where a child comes after it. A
 reference has its relation, its target or `none`, and its data, each with a space between them.
-
-`work.ssj` is a journal that stands on `small`. `work.txt` has the state before its first step and after each.

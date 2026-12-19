@@ -232,6 +232,7 @@ impl Shape {
         }
     }
 
+    /// Whether it is text and nothing else.
     pub fn is_text(&self) -> bool {
         matches!(self, Shape::Record(r) if r.size == 0 && matches!(&r.fields[..], [f] if f.body && f.holds == Type::Text))
     }

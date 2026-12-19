@@ -4,7 +4,7 @@ use super::chunks::{AT_ONCE, Index};
 use super::index::{self, Chunk, Head, Named};
 use super::store::{Place, Store};
 use super::write::{Made, Out, file_at, file_bytes, pack, place};
-use super::{Failed, File, How, beside, read_kinds};
+use super::{Failed, File, How, beside};
 use crate::Hash;
 use crate::bytes::Corrupt;
 use crate::source::{Lost, Source};
@@ -88,7 +88,7 @@ impl File {
         }
         let chunks = moved(&self.index.chunks, &held);
         let named = Named::by(&chunks, &self.kinds);
-        let kinds = out_block(out, &index::write_kinds_as(&self.kinds, &named, described))?;
+        let kinds = out_block(out, &index::write_kinds(&self.kinds, &named, described))?;
         let pages = index::write_pages(&chunks, &named).iter().map(|page| out_block(out, page)).collect::<Result<_, _>>()?;
         Ok(Head { described, kinds, pages, others, ..self.head.clone() })
     }
@@ -166,7 +166,7 @@ impl File {
 
     /// The source the file holds, with every chunk to be read.
     pub fn source(&self) -> Result<Source, Failed> {
-        let kinds = read_kinds(&self.index.store.read(&self.head.kinds)?)?;
+        let kinds = index::read_kinds(&self.index.store.read(&self.head.kinds)?)?;
         // Its kinds have the numbers of the file, which those of the source it was saved from may not be.
         let named = Named::by(&self.index.chunks, &self.kinds);
         let mut chunks = Vec::with_capacity(self.index.chunks.len());

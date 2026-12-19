@@ -2,7 +2,7 @@
 
 use super::{Call, Done, Stop, count, no, node as named, say};
 use crate::bytes::sha256::Sha256;
-use crate::change::{Journal, between};
+use crate::change::between;
 use crate::check::{What, check as look_over};
 use crate::file::{self, File};
 use crate::source::{Held, Incoming, Lost, Payload};
@@ -240,30 +240,6 @@ pub fn diff(call: &mut Call) -> Done {
     Ok(())
 }
 
-pub fn journal(call: &mut Call) -> Done {
-    let journal = Journal::open(call.words[0])?;
-    let mut kinds = crate::Kinds::default();
-    let steps = journal.steps(&mut kinds)?;
-    call.say(format!("source {}", journal.over.source));
-    call.say(format!("over   {}", journal.over.state));
-    if let Some(from) = &journal.over.from {
-        call.say(format!("from   {}, read by {}", from.locator, from.by));
-    }
-    for (at, step) in steps.iter().enumerate() {
-        call.say(format!("\n{at}  {}", count(step.changes.len(), "change")));
-        if let Some(note) = &step.note {
-            let reads = kinds.kind(note.kind).reads;
-            let (line, _) = print(&kinds, reads, note.payload.payload(), false)?;
-            call.say(format!("   {} {line}", say::kind(&kinds, note.kind)));
-        }
-        step.changes.iter().for_each(|change| call.say(format!("   {}", say::change(&kinds, change))));
-    }
-    if journal.torn > 0 {
-        call.say(format!("\n{} at the end are no whole step", count(journal.torn as usize, "byte")));
-    }
-    Ok(())
-}
-
 pub fn deps(call: &mut Call) -> Done {
     let path = call.words[0];
     let source = whole(path)?;
@@ -400,10 +376,12 @@ fn find_in(source: &Source, kind: &str, words: Option<&str>) -> Vec<String> {
 
 /// The text of a node that holds nothing but text.
 fn text_of(source: &Source, id: Id) -> Option<String> {
+    if !source.kinds.is_text(source.kind(id)?) {
+        return None;
+    }
     match source.payload(id) {
         Payload::Small(_) => source.name(id).map(str::to_string),
-        Payload::Large(large) if source.kinds.is_text(source.kind(id)?) => String::from_utf8(large.read(0, large.len()).ok()?).ok(),
-        Payload::Large(_) => None,
+        Payload::Large(large) => String::from_utf8(large.read(0, large.len()).ok()?).ok(),
     }
 }
 
