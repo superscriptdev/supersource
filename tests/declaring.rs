@@ -243,26 +243,26 @@ const BOOKS: &str = r#"library  n0
   choice  {} "Binding"   @binding
     case  {value 0} "paper"
     case  {value 1} "cloth"
-      field  {offset -1, count 1, elsewhere -1, holds u16} "threads"
+      field  {holds u16} "threads"
   record  {} "Chapter"   @chapter
-    field  {offset -1, count 1, elsewhere -1, holds text, body true} "words"
-    field  {offset -1, count 1, elsewhere -1, holds record, lists 1} "inside"   @inside
+    field  {holds text, body true} "words"
+    field  {holds record, lists 1} "inside"   @inside
       --holds--> @chapter
   record  {} "Book"   @book
-    field  {offset -1, count 1, elsewhere -1, holds u32} "pages"   @pages
-    field  {offset -1, count 1, elsewhere -1, holds record} "binding"
+    field  {holds u32} "pages"   @pages
+    field  {holds record} "binding"
       --holds--> @binding
-    field  {offset -1, count 1, elsewhere -1, holds text, required true} "title"   @title
-    field  {offset -1, count 1, elsewhere -1, holds text, lists 1} "authors"
-    field  {offset -1, count 1, elsewhere -1, holds record, lists 1} "chapters"
+    field  {holds text, required true} "title"   @title
+    field  {holds text, lists 1} "authors"
+    field  {holds record, lists 1} "chapters"
       --holds--> @chapter
-    field  {offset -1, count 1, elsewhere -1, holds record} "foreword"
+    field  {holds record} "foreword"
       --holds--> @chapter
-    field  {offset -1, count 1, elsewhere -1, holds f32, apart true} "weight"
+    field  {holds f32, apart true} "weight"
   kind  {} "book"   @kind
     --holds--> @book
   record  {} "Person"   @person
-    field  {offset -1, count 1, elsewhere -1, holds text} "title"
+    field  {holds text} "title"
   kind  {} "person"
     --holds--> @person
 "#;
@@ -336,7 +336,7 @@ fn a_source_follows_its_declarations_when_they_change() {
     };
     let (pages, paper, cloth, book) = (named("pages"), named("paper"), named("cloth"), named("Book"));
     let change = format!(
-        "record {{}} \"Book\" {book}\n  field {{offset -1, count 1, elsewhere -1, holds f64}} \"price\"\n    usual 0x0000000000000840\n  ...\n  field {{offset -1, count 1, elsewhere -1, holds u64}} \"sheets\" {pages}\ncase {{value 7}} \"paper\" {paper}\ncase {{value 9}} \"cloth\" {cloth}\n  ...\n"
+        "record {{}} \"Book\" {book}\n  field {{holds f64}} \"price\"\n    usual 0x0000000000000840\n  ...\n  field {{holds u64}} \"sheets\" {pages}\ncase {{value 7}} \"paper\" {paper}\ncase {{value 9}} \"cloth\" {cloth}\n  ...\n"
     );
     put(&mut source, &change, &[], false).unwrap_or_else(|why| panic!("{why}\n{change}"));
     let now = declare(&source, &[]).unwrap_or_else(|why| panic!("{why:?}"));
@@ -355,7 +355,7 @@ fn a_source_follows_its_declarations_when_they_change() {
     assert_eq!(supersource::file::state(&again).unwrap(), was);
 
     // 70,000 sheets have no place in 16 bits, so nothing is changed and the book is named.
-    put(&mut source, &format!("field {{offset -1, count 1, elsewhere -1, holds u16}} \"sheets\" {pages}"), &[], false).unwrap();
+    put(&mut source, &format!("field {{holds u16}} \"sheets\" {pages}"), &[], false).unwrap();
     let small = declare(&source, &[]).unwrap();
     let state = supersource::file::state(&shelf).unwrap();
     let faults = records::take_up(&mut shelf, &small).unwrap_err();

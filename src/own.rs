@@ -42,6 +42,14 @@ pub const BYTES: u8 = 19;
 pub fn kinds() -> Kinds {
     let mut kinds = Kinds::default();
     let number = |name: &str, number, at| Field::new(name, Type::Number(number), at);
+    // What is usual is left out of a text, so a line says what a field has and no more.
+    let usually = |mut field: Field, value: i64| {
+        field.says.usual = match &field.holds {
+            Type::Number(number) => number.of_whole(value as i128),
+            _ => Some(vec![value as u8]),
+        };
+        field
+    };
     let text = || Field::body("name", Type::Text);
     let codes = Number::ALL.iter().map(|one| (one.word(), *one as i64));
     let others = [("raw", RAW), ("record", SHAPE), ("text", TEXT), ("bytes", BYTES)].map(|(word, code)| (word, code as i64));
@@ -64,10 +72,10 @@ pub fn kinds() -> Kinds {
         16,
         8,
         vec![
-            number("size", Number::U64, 0),
-            number("align", Number::U8, 8),
-            number("together", Number::Bool, 9),
-            number("partial", Number::Bool, 10),
+            usually(number("size", Number::U64, 0), 0),
+            usually(number("align", Number::U8, 8), 0),
+            usually(number("together", Number::Bool, 9), 0),
+            usually(number("partial", Number::Bool, 10), 0),
             text(),
         ],
     ));
@@ -76,10 +84,10 @@ pub fn kinds() -> Kinds {
         24,
         8,
         vec![
-            number("size", Number::U64, 0),
-            number("room", Number::U64, 8),
-            number("align", Number::U8, 16),
-            Field::new("tag", Type::Shape(tag), 17),
+            usually(number("size", Number::U64, 0), 0),
+            usually(number("room", Number::U64, 8), 0),
+            usually(number("align", Number::U8, 16), 0),
+            usually(Field::new("tag", Type::Shape(tag), 17), 0),
             text(),
         ],
     ));
@@ -88,23 +96,23 @@ pub fn kinds() -> Kinds {
         40,
         8,
         vec![
-            number("offset", Number::I64, 0),
-            number("count", Number::U64, 8),
-            number("raw", Number::U64, 16),
-            number("elsewhere", Number::I64, 24),
+            usually(number("offset", Number::I64, 0), -1),
+            usually(number("count", Number::U64, 8), 1),
+            usually(number("raw", Number::U64, 16), 0),
+            usually(number("elsewhere", Number::I64, 24), -1),
             Field::new("holds", Type::Shape(holds), 32),
-            number("lists", Number::U8, 33),
-            number("body", Number::Bool, 34),
-            number("normalised", Number::Bool, 35),
-            number("required", Number::Bool, 36),
-            number("retired", Number::Bool, 37),
-            number("apart", Number::Bool, 38),
+            usually(number("lists", Number::U8, 33), 0),
+            usually(number("body", Number::Bool, 34), 0),
+            usually(number("normalised", Number::Bool, 35), 0),
+            usually(number("required", Number::Bool, 36), 0),
+            usually(number("retired", Number::Bool, 37), 0),
+            usually(number("apart", Number::Bool, 38), 0),
             text(),
         ],
     ));
     let of_case = add(record("Case", 8, 8, vec![number("value", Number::I64, 0), text()]));
     let says = ["closed", "ordered", "about", "editing", "one"].iter().zip(0..);
-    let says = says.map(|(name, at)| number(name, Number::Bool, at)).chain([text()]).collect();
+    let says = says.map(|(name, at)| usually(number(name, Number::Bool, at), 0)).chain([text()]).collect();
     let of_kind = add(record("Kind", 5, 1, says));
     let only = |holds| record("", 0, 1, vec![Field::body("", holds)]);
     let (words, bytes) = (add(only(Type::Text)), add(only(Type::Bytes)));

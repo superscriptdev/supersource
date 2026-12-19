@@ -7,7 +7,7 @@ use crate::{Id, Source, hex, tree};
 /// How much of a source is printed.
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Show {
-    /// Long bodies too, which stand as how many bytes they have otherwise.
+    /// Long bodies too, which stand as how many bytes they have otherwise, and fields that have their usual value.
     pub whole: bool,
     /// How many levels under the first node. A node with children that are left out has `...` in their place.
     pub depth: Option<usize>,

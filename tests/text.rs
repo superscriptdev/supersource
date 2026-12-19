@@ -284,7 +284,7 @@ fn kinds_come_from_another_source_and_two_of_one_name_are_told_apart() {
     let mut source = empty(1);
     let root = source.root();
     let other = table().kinds;
-    let text = "folder n0\n  ...\n  heading {level 1} \"Plan\"\n  record {} \"Place\" @place\n  field {offset -1, count 1, elsewhere -1, holds f32} \"x\"\n    --holds--> @place";
+    let text = "folder n0\n  ...\n  heading {level 1} \"Plan\"\n  record {} \"Place\" @place\n  field {holds f32} \"x\"\n    --holds--> @place";
     assert!(refused(&source, text).contains("no kind `heading`"));
     put(&mut source, text, &[&other], false).unwrap();
     let kinds: Vec<&str> = source.children(root).map(|id| source.kinds.kind(source.kind(id).unwrap()).label.as_str()).collect();

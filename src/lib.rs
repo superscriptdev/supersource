@@ -11,6 +11,7 @@ pub mod build;
 pub mod bytes;
 pub mod change;
 pub mod check;
+pub mod cli;
 pub mod elsewhere;
 pub mod file;
 pub mod kinds;
@@ -36,6 +37,20 @@ pub struct SourceId(pub [u8; 16]);
 
 impl SourceId {
     pub const NONE: SourceId = SourceId([0; 16]);
+
+    /// An identity for a new source, which no other has.
+    pub fn made() -> SourceId {
+        use std::hash::{BuildHasher, RandomState};
+        // The system gives each program its random numbers through the keys of its hashers.
+        let mut from = Vec::new();
+        for one in 0u64..4 {
+            from.extend(RandomState::new().hash_one(one).to_le_bytes());
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        from.extend(now.as_nanos().to_le_bytes());
+        from.extend(std::process::id().to_le_bytes());
+        SourceId(Hash::of(&from).0[..16].try_into().unwrap())
+    }
 
     /// The identity 32 hexadecimal digits spell.
     pub fn read(text: &str) -> Option<SourceId> {

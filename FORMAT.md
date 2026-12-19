@@ -364,6 +364,9 @@ them as it does any other. With them a source declares the records of its own ki
 | 12 | `dependency` | `source` 16 bytes at 0 · `state` 32 bytes at 16 · where to look for it |
 | 13 | `elsewhere` | `node` u64 at 0 |
 
+A field has a `usual` value of -1 for `offset` and `elsewhere` and of 1 for `count`. Every other number and truth of the kinds 1, 2, 3 and
+5 is usually 0.
+
 | Number | Relation | From | To |
 |---|---|---|---|
 | 1 | `holds` | a field, a kind or a relation | the record or the choice it holds |
@@ -383,6 +386,8 @@ is a list with a node for each item.
 
 A field's `holds` is the number of its type, where 17 is the record or the choice its reference `holds` names. `lists` is how many
 lists it is in, `raw` how many bytes a type of 16 has, and `elsewhere` its number in another system, or -1.
+
+A kind or a relation without the reference `holds` has no bytes. Where that reference is unbound, nothing is said of them.
 
 **Where nothing is given, this rule says it:**
 

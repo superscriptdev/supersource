@@ -499,6 +499,14 @@ impl Declaring<'_> {
         Shape::Choice(choice)
     }
 
+    /// How a payload without bytes reads.
+    fn nothing(&mut self) -> Reads {
+        let empty = Shape::Record(Record { align: 1, ..Record::default() });
+        let shapes = self.into.kinds.shapes();
+        let there = shapes.iter().position(|shape| *shape == empty).map(|at| at as u32);
+        Reads::Shape(there.unwrap_or_else(|| self.into.kinds.add_shape(empty).expect("a record without fields can be")))
+    }
+
     /// Makes a kind of each field that is a node of its own.
     fn fields_apart(&mut self) {
         for id in self.order.clone() {
@@ -549,10 +557,17 @@ impl Declaring<'_> {
         if what != own::KIND && what != own::RELATION {
             return;
         }
-        let has = own::targets(self.source, id, own::HOLDS).next().is_some();
-        let target = if has { self.held_by(id) } else { None };
-        let place = target.and_then(|target| self.outside.get(&target).or_else(|| self.into.shapes.get(&target)));
-        let reads = place.map_or(Reads::Unknown, |&at| Reads::Shape(at));
+        let target = own::targets(self.source, id, own::HOLDS).next();
+        let reads = match target {
+            // One that holds nothing has no bytes, and one that waits for what it holds is told as it is.
+            None => self.nothing(),
+            Some(target) if target.is_none() => Reads::Unknown,
+            Some(_) => {
+                let target = self.held_by(id);
+                let place = target.and_then(|target| self.outside.get(&target).or_else(|| self.into.shapes.get(&target)));
+                place.map_or(Reads::Unknown, |&at| Reads::Shape(at))
+            }
+        };
         let name = Name::new(self.source.id, id.number());
         if self.into.kinds.kinds().len().max(self.into.kinds.relations().len()) >= crate::kinds::MOST {
             return self.fault(id, "there are more kinds than one source has room for");
@@ -698,9 +713,8 @@ pub fn write(source: &mut Source, parent: Id, kinds: &Kinds) -> Result<Vec<Id>, 
         } else {
             source.add_last(parent, own.kind(own::RELATION), about.label.as_bytes())?
         };
-        if let Reads::Shape(at) = about.reads {
-            source.connect(node, 0, own.relation(own::HOLDS), nodes[at as usize], &[])?;
-        }
+        let target = if let Reads::Shape(at) = about.reads { nodes[at as usize] } else { Id::NONE };
+        source.connect(node, 0, own.relation(own::HOLDS), target, &[])?;
     }
     Ok(nodes)
 }

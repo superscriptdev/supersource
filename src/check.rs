@@ -48,12 +48,21 @@ pub struct Finding {
 
 /// Everything that is not as the kinds say, in the order of the tree. Parts that are not read yet are left out.
 pub fn check(source: &Source) -> Vec<Finding> {
+    check_each(source, source.walk(source.root()))
+}
+
+/// The same of some nodes alone, as those that were just changed.
+pub fn check_some(source: &Source, ids: &[Id]) -> Vec<Finding> {
+    check_each(source, ids.iter().copied())
+}
+
+fn check_each(source: &Source, ids: impl Iterator<Item = Id>) -> Vec<Finding> {
     let mut found = Vec::new();
     let kinds = &source.kinds;
     let mut bytes = Bytes::new(kinds);
     // What has to be in each kind's nodes.
     let needs: Vec<Vec<(Name, &str)>> = kinds.kinds().iter().map(|about| needed(kinds, about.reads)).collect();
-    for id in source.walk(source.root()).filter(|&id| source.held(id) == Held::Here) {
+    for id in ids.filter(|&id| source.held(id) == Held::Here) {
         let mut say = |reference, what, why: String| found.push(Finding { node: id, reference, what, why });
         let kind = source.kind(id).unwrap();
         let about = kinds.kind(kind);

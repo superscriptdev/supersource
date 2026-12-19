@@ -155,7 +155,7 @@ const MOST_DIGITS: usize = 64;
 const IN_A_ROW: usize = 16;
 
 /// A payload as it goes on its node's line, with the rows that go under it. Reading it back gives the same bytes. Unless the
-/// `whole` is asked for, a long body stands as how many bytes it has.
+/// `whole` is asked for, a long body stands as how many bytes it has, and a field with its usual value is left out.
 pub fn print(kinds: &Kinds, reads: Reads, payload: Payload, whole: bool) -> Result<(String, Vec<String>), Lost> {
     if payload.is_empty() {
         let line = match reads {
@@ -182,7 +182,7 @@ pub fn print(kinds: &Kinds, reads: Reads, payload: Payload, whole: bool) -> Resu
             };
             let (head, tail) = bytes.split_at(size as usize);
             let tail = if is_kept { &[] } else { tail };
-            if let Some(mut made) = (Printer { kinds }).payload(shape, head, tail) {
+            if let Some(mut made) = (Printer { kinds, whole }).payload(shape, head, tail) {
                 if is_kept {
                     made.0.push_str(&format!("{}<{} bytes>", if made.0.is_empty() { "" } else { " " }, length - size));
                 }
@@ -245,8 +245,21 @@ fn in_columns<'a>(item: &Type, shapes: &'a [Shape]) -> Option<&'a Record> {
     (!record.partial && flat(record, shapes).next().is_some() && only(record, shapes).is_none()).then_some(record)
 }
 
+/// Values of a type as text, one after another where there are several.
+pub fn one(kinds: &Kinds, holds: &Type, bytes: &[u8]) -> Option<String> {
+    let size = size_of(holds, kinds.shapes()).filter(|&size| size > 0)? as usize;
+    let mut line = String::new();
+    for value in bytes.chunks_exact(size) {
+        line.push_str(if line.is_empty() { "" } else { " " });
+        Printer { kinds, whole: true }.value(&mut line, holds, value)?;
+    }
+    Some(line)
+}
+
 struct Printer<'a> {
     kinds: &'a Kinds,
+    /// Fields with their usual value are written too.
+    whole: bool,
 }
 
 impl Printer<'_> {
@@ -325,7 +338,13 @@ impl Printer<'_> {
                 out.push('{');
                 let mut is_first = true;
                 for (at, field, size) in flat(record, shapes) {
-                    if record.partial && bytes[at / 8] & 1 << (at % 8) == 0 {
+                    let is_left_out = if record.partial {
+                        bytes[at / 8] & 1 << (at % 8) == 0
+                    } else {
+                        let lies = field.offset as usize..(field.offset + size * field.count) as usize;
+                        !self.whole && field.says.usual.as_deref() == Some(&bytes[lies])
+                    };
+                    if is_left_out {
                         continue;
                     }
                     out.push_str(if is_first { "" } else { ", " });
