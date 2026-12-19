@@ -18,6 +18,7 @@ pub mod list;
 pub mod own;
 pub mod records;
 pub mod source;
+pub mod text;
 pub mod tree;
 
 #[cfg(test)]
@@ -61,6 +62,12 @@ fn read_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
         *into = u8::from_str_radix(std::str::from_utf8(two).ok()?, 16).ok()?;
     }
     Some(out)
+}
+
+/// The bytes that hexadecimal digits spell, two each.
+fn read_hex_all(text: &str) -> Option<Vec<u8>> {
+    let two = text.as_bytes().chunks(2);
+    two.map(|two| u8::from_str_radix(std::str::from_utf8(two).ok().filter(|two| two.len() == 2)?, 16).ok()).collect()
 }
 
 /// Bytes as the hexadecimal digits that spell them.

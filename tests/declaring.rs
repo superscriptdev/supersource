@@ -2,12 +2,12 @@
 
 mod common;
 
-use common::Chance;
+use common::{Chance, shapes};
 use supersource::elsewhere::{self, Dependency, There};
-use supersource::kinds::shape::{Case, Choice, Field, Number, Record, Shape, Type, size_of};
+use supersource::kinds::shape::{Number, Record, Shape};
 use supersource::kinds::{Kinds, Name, Reads, facts};
 use supersource::own::{self, Own};
-use supersource::records::{self, Declared, Fault, declare, lay_out};
+use supersource::records::{self, Declared, Fault, declare};
 use supersource::{Hash, Id, Source, SourceId};
 
 /// A source whose root is a kind of its own, with Supersource's kinds in it.
@@ -177,81 +177,6 @@ fn a_record_of_another_source_is_held_by_what_stands_for_it() {
     elsewhere::pin(&mut source, dependency, Hash::of(b"newer")).unwrap();
     assert_eq!(elsewhere::read(&source, stand).unwrap().state, Hash::of(b"newer"));
     assert!(elsewhere::pin(&mut source, stand, state).is_err());
-}
-
-/// A list of shapes of every sort, each naming some before it.
-fn shapes(chance: &mut Chance) -> Kinds {
-    let mut kinds = Kinds::default();
-    for at in 0..2 + chance.up_to(8) {
-        let name = |one: u64| format!("{}{one}", ["size", "turn", "colour"][one as usize % 3]);
-        let holds = |chance: &mut Chance| match chance.up_to(9) {
-            0..5 => Type::Number(chance.one(&Number::ALL)),
-            5 => Type::Raw(1 + chance.up_to(9)),
-            6 => Type::Text,
-            7 if at > 0 => Type::List(Box::new(Type::Shape(chance.up_to(at) as u32))),
-            8 if at > 0 => Type::Shape(chance.up_to(at) as u32),
-            _ => Type::List(Box::new(Type::Number(chance.one(&Number::ALL)))),
-        };
-        let mut record =
-            Record { name: name(at), together: chance.up_to(4) == 0, partial: chance.up_to(4) == 0, ..Record::default() };
-        for one in 0..chance.up_to(7) {
-            let mut field = Field::new(&name(one), holds(chance), 0);
-            let size = size_of(&field.holds, kinds.shapes());
-            if size.is_some() && chance.up_to(5) == 0 {
-                field.count = 1 + chance.up_to(4);
-            }
-            let item = if let Type::List(item) = &field.holds { size_of(item, kinds.shapes()) } else { None };
-            let can_end = field.holds == Type::Text || item.is_some_and(|size| size > 0);
-            field.body = can_end && !record.fields.iter().any(|field| field.body);
-            let says = &mut field.says;
-            says.normalised = chance.up_to(9) == 0;
-            says.required = chance.up_to(9) == 0;
-            says.retired = chance.up_to(9) == 0;
-            says.unit = (chance.up_to(5) == 0).then(|| "metres".into());
-            says.note = (chance.up_to(5) == 0).then(|| "How far it reaches.".into());
-            says.elsewhere = (chance.up_to(5) == 0).then(|| chance.up_to(1 << 40));
-            if let Some(size) = size {
-                says.usual = (chance.up_to(5) == 0).then(|| chance.bytes((size * field.count) as usize));
-                says.least = (chance.up_to(5) == 0).then(|| chance.bytes(size as usize));
-            }
-            if one > 1 && field.body && item.is_some() {
-                says.sides = vec![1, 0];
-            }
-            record.fields.push(field);
-        }
-        lay_out(&mut record, kinds.shapes(), &|_| None);
-        if chance.up_to(4) == 0 {
-            // One for another program's bytes, with each field after the one before and a gap.
-            let mut next = record.mask() + 3;
-            for field in record.fields.iter_mut().filter(|field| !field.body) {
-                if let Some(size) = size_of(&field.holds, kinds.shapes()) {
-                    (field.offset, next) = (next, next + size * field.count);
-                }
-            }
-            (record.size, record.align) = (next + 5, 1);
-        }
-        kinds.add_shape(Shape::Record(record)).unwrap();
-    }
-    let values = |count: u64, chance: &mut Chance| -> Vec<i64> {
-        let first = chance.up_to(500) as i64 - 250;
-        (0..count as i64).map(|at| first + at * 3).collect()
-    };
-    let cases = values(1 + chance.up_to(5), chance).into_iter().enumerate();
-    let cases: Vec<Case> =
-        cases.map(|(at, value)| Case { identity: None, name: format!("case {at}"), value, record: None }).collect();
-    let mut choice = Choice { identity: None, name: "Side".into(), tag: Number::I32, size: 4, align: 4, room: 4, cases };
-    if chance.up_to(2) == 0 {
-        let fields = vec![Field::new("left", Type::Number(Number::F64), 0)];
-        let of_case = Record { size: 8, align: 8, fields, name: "case 0".into(), ..Record::default() };
-        choice.cases[0].record = Some(kinds.add_shape(Shape::Record(of_case)).unwrap());
-        (choice.size, choice.align, choice.room) = (16, 8, 8);
-    }
-    let choice = kinds.add_shape(Shape::Choice(choice)).unwrap();
-    let kind = kinds.use_kind(Name::new(SourceId([5; 16]), 1), "side");
-    kinds.describe(kind, facts::ONE, Reads::Shape(choice));
-    let relation = kinds.use_relation(Name::new(SourceId([5; 16]), 2), "to");
-    kinds.describe_relation(relation, Reads::Shape(0));
-    kinds
 }
 
 #[test]

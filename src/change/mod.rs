@@ -15,6 +15,7 @@ use crate::kinds::{About, Kind, Of, Relation};
 use crate::source::{Content, Payload, Refused, Source};
 use crate::{Id, hex};
 pub use bytes::Known;
+pub(crate) use compare::among;
 pub use compare::between;
 pub use file::{Changes, Over};
 pub use merge::{Decision, How, Merged, What, merge};

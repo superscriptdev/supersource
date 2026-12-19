@@ -843,6 +843,14 @@ impl Source {
         Ok(row)
     }
 
+    /// Puts the children of a node in another order. `order` has each of them once.
+    pub(crate) fn order_children(&mut self, id: Id, order: &[Id]) {
+        let order: Vec<u32> = order.iter().map(|&child| self.row(child)).collect();
+        let Row { child, children, .. } = self.rows[self.row(id) as usize];
+        self.children[child as usize..][..children as usize].copy_from_slice(&order);
+        self.touch(self.row(id));
+    }
+
     pub(crate) fn set_children(&mut self, row: u32, children: &[u32]) -> Result<(), Refused> {
         let at = self.add_children(children)?;
         self.give_children(row, at, children.len() as u32);

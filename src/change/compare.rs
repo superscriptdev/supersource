@@ -46,6 +46,20 @@ pub fn between(before: &mut Source, after: &Source) -> Result<Step, Refused> {
     Ok(Step { note: None, changes: run.changes })
 }
 
+/// The step between two states that differ in some nodes alone. `ids` has each of those after the node it lies in, and `gone` has
+/// those the second state has no more, without what was under them.
+pub(crate) fn among(before: &mut Source, after: &Source, ids: &[Id], gone: &[Id]) -> Result<Step, Refused> {
+    let adopted = before.kinds.adopt(&after.kinds);
+    let mut run = Run { now: before.clone(), after, adopted, units: HashMap::new(), changes: Vec::new() };
+    run.descriptions(before)?;
+    for &id in ids {
+        run.node(id)?;
+        run.children(id)?;
+    }
+    gone.iter().try_for_each(|&id| run.make(Change::Delete { id }))?;
+    Ok(Step { note: None, changes: run.changes })
+}
+
 struct Run<'a> {
     /// The first state with the changes so far made in it.
     now: Source,
@@ -163,7 +177,7 @@ impl Run<'_> {
         let kinds: HashMap<Id, Kind> = wanted.iter().map(|&id| (id, self.kind(id))).collect();
         let changes = &mut self.changes;
         arrange(&mut self.now, parent, &wanted, &mut |now, id, place| {
-            let change = if now.held(id) == Held::Here {
+            let change = if now.kind(id).is_some() {
                 Change::Move { id, parent, place }
             } else {
                 Change::Add { id, parent, place, kind: kinds[&id], payload: after.payload(id).own() }
