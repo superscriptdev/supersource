@@ -535,7 +535,9 @@ writing and none before it.
 A reader bounds what it takes by the bytes there are.
 
 - A count is checked against the bytes left before memory is taken for it. A node takes 4 bytes at least.
-- A block whose hash is wrong is **damaged**. A reader that reads a source whole says which blocks are, and reads the others.
+- A block is **damaged** when its hash is wrong, when it ends past the file's end, or when it is compressed and doesn't come out as its
+  length says. A reader that reads a source whole says which blocks are, and reads the others. A file whose header, head, pages or kinds
+  are damaged is refused, once the other slot's head is too.
 - These are refused: a node in two blocks or twice in one, a block whose parent is not an open node of a block before it, tops
   that differ from what the index says, an id at or above the next id, text that is not UTF-8, bytes left over at the end of a block,
   and a block that another program would have written with other bytes, such as a number in more bytes than it takes.
