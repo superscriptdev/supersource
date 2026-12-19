@@ -1,0 +1,3 @@
+*.ss binary
+*.ssch binary
+*.txt text eol=lf

@@ -5,7 +5,7 @@ use crate::bytes::sha256::Sha256;
 use crate::change::{Changes, between};
 use crate::check::{What, check as look_over};
 use crate::file::{self, File};
-use crate::source::{Held, Incoming, Payload};
+use crate::source::{Held, Incoming, Lost, Payload};
 use crate::text::{Show, cat as print_tree, print, stamp};
 use crate::{Id, Source, hex, list as lines, records, tree};
 use std::path::{Path, PathBuf};
@@ -132,14 +132,23 @@ pub fn declared(source: &Source) -> Result<records::Declared, Stop> {
 
 pub fn check(call: &mut Call) -> Done {
     let (file, mut source) = File::open(call.words[0])?;
-    let mut damage: Vec<String> = source.read_all().into_iter().map(|(part, lost)| format!("part {part}: {lost}")).collect();
+    // A copy may hold some of the parts, and that is no damage.
+    let (missing, damage): (Vec<_>, Vec<_>) = source.read_all().into_iter().partition(|(_, lost)| *lost == Lost::NotHeld);
+    let mut damage: Vec<String> = damage.into_iter().map(|(part, lost)| format!("part {part}: {lost}")).collect();
     if file.fell_back {
         damage.push("the newest save was cut short, and this is the one before it".into());
     }
-    if damage.is_empty() && file::state(&source)? != file.state() {
+    if damage.is_empty() && missing.is_empty() && file::state(&source)? != file.state() {
         damage.push("its blocks are not cut where its nodes say".into());
     }
     damage.iter().for_each(|why| call.say(why));
+    if !missing.is_empty() {
+        call.say(format!(
+            "{} of its {} are not in this copy, and are left out here",
+            missing.len(),
+            count(file.parts().len(), "part")
+        ));
+    }
     let found = look_over(&source);
     let most = if call.has("--all") { usize::MAX } else { 10 };
     for what in What::ALL {
@@ -159,6 +168,7 @@ pub fn check(call: &mut Call) -> Done {
     let is_wrong = |what: What| matches!(what, What::Payload | What::Data | What::Twice | What::Lost);
     let wrong = found.iter().filter(|one| is_wrong(one.what)).count();
     let verdict = match (damage.is_empty(), wrong) {
+        (true, 0) if !missing.is_empty() => "and nothing wrong in what is here".to_string(),
         (true, 0) => "whole".to_string(),
         (true, wrong) => {
             format!("whole, and {} not as {} kind says", count(wrong, "node"), if wrong == 1 { "its" } else { "their" })

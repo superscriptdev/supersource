@@ -165,7 +165,10 @@ impl<'a> Bytes<'a> {
         if record.partial && head[place / 8] & 1 << (place % 8) == 0 && length > size {
             return Ok(Some(format!("has a value in `{}`, which is unset", field.name)));
         }
-        let of_field = |why: String| Ok(Some(format!("has in `{}` {why}", field.name)));
+        let of_field = |why: String| {
+            let name = if field.name.is_empty() { String::new() } else { format!("in `{}` ", field.name) };
+            Ok(Some(format!("has {name}{why}")))
+        };
         match &field.holds {
             Type::Text => {
                 let (mut at, mut left) = (size, Vec::new());
@@ -254,7 +257,8 @@ impl<'a> Bytes<'a> {
             let Some(size) = size else { continue };
             for one in 0..field.count {
                 let value = &bytes[(field.offset + one * size) as usize..][..size as usize];
-                self.value(&field.holds, field, value).map_err(|why| format!("has a `{}` that {why}", field.name))?;
+                let name = || if field.name.is_empty() { "value".into() } else { format!("`{}`", field.name) };
+                self.value(&field.holds, field, value).map_err(|why| format!("has a {} that {why}", name()))?;
             }
         }
         let gaps = self.gaps[at as usize].get_or_insert_with(|| gaps(record, shapes));

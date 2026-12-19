@@ -524,3 +524,35 @@ A reader bounds what it takes by the bytes there are.
 - These are refused: a node in two blocks or twice in one, a block whose parent is not an open node of a block before it, tops
   that differ from what the index says, an id at or above the next id, text that is not UTF-8, bytes left over at the end of a block,
   and a block that another program would have written with other bytes, such as a number in more bytes than it takes.
+
+## Test files
+
+`tests/files` has sources to try a reader on. Beside each `name.ss` is `name.txt`, with what it reads as.
+
+| File | What it tries |
+|---|---|
+| `nothing` | a source with no node |
+| `small` | text, a record, bytes nothing is said of, and a reference that is bound, dangling and unbound |
+| `sealed` | the same source, compressed, with the hashes of its layouts in place of the shapes |
+| `records` | Supersource's own kinds, and records with a choice, a run of numbers, a grid, unset fields and fields that are nodes |
+| `many` | more nodes than one block takes, with an open node |
+| `large` | payloads in pieces, one of them twice |
+| `saved` | two saves after the first, and a file of another program |
+| `torn` | the same with a damaged newest head, so it reads as the save before |
+| `some` | a copy of `many` that lacks every second part |
+| `version-2`, `other-magic`, `damaged`, `cut` | files that a reader refuses |
+
+### What a test file reads as
+
+A text has the single line `refused`, or `state ` with the hash of the state and then a line for each node the copy holds, by rising id:
+
+```text
+n4 in n0 is 5a5a…5a/12623238218068545508/bytes 00ff10 n7 n9 [5a5a…5a/13795673743684659838/about n2 0700]
+```
+
+That is its id, `in` and the node it lies in or `none`, `is` and its kind as the library, the number and the label, its payload as
+hexadecimal digits, the ids of its children in their order, and its references. A payload of more than 64 bytes is written as its
+length, `bytes` and its SHA-256. An empty one leaves its place empty, so two spaces follow the kind where a child comes after it. A
+reference has its relation, its target or `none`, and its data, each with a space between them.
+
+`work.ssch` is a file of changes that stands on `small`. `work.txt` has the state before its first step and after each.

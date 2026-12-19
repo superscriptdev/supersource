@@ -97,7 +97,7 @@ fn a_source_is_made_declared_and_filled_from_the_command_line() {
     assert!(done(&["declare", shelf, path]).contains("say anew what `book` is"));
     assert!(done(&["cat", shelf]).contains("book  {leaves 9}"));
     assert!(done(&["declare", shelf, path]).contains("nothing changes"));
-    assert!(done(&["check", shelf]).contains("missing") == false);
+    assert!(!done(&["check", shelf]).contains("missing"));
 }
 
 #[test]
