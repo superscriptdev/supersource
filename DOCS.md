@@ -309,7 +309,7 @@ text::cat(&shelf, root, Show::default(), &mut |line| println!("{line}"))?;
 
 | Module | Has |
 |---|---|
-| `source` | `Source`: the nodes, reading them, and the edits that are refused or made whole. `Incoming`: what points at each node |
+| `source` | `Source`: the nodes, [finding them](#finding-nodes), and the edits that are refused or made whole. `Incoming`: what points at each node |
 | `kinds` | `Kinds`: the kinds and relations of a source with what each says, the records and enums they point at (`Shape` is either), and a payload put from one record into another |
 | `records` | the records, enums and kinds that some nodes declare, the nodes that declare them, and a source whose payloads are put into a changed declaration |
 | `file` | `File`: opening, saving, compacting, copies that hold some chunks, and the files of other programs |
@@ -318,6 +318,62 @@ text::cat(&shelf, root, Show::default(), &mut |line| println!("{line}"))?;
 | `check`, `tree`, `build` | what is not as it should be, the hash of a tree, and builds |
 | `text` | `cat` and `put` |
 | `cli` | the command line as a function, for a program with verbs of its own |
+
+### Finding nodes
+
+Nodes lie in tables, a row for each, with the rows of its parent, its children and its references. So the common questions need no walk
+through the tree:
+
+| | Answers |
+|---|---|
+| `Source::of_kind` | every node of a kind |
+| `Source::column` | the values of a kind as one run of bytes, in the order of `of_kind`. There is one while they are all as long as each other |
+| `Incoming::of`, and `at` on that | what points at a node. It is worked out for the whole source at once, and `is_fresh` says whether the source changed since |
+| `Source::changed` | a number that rises when the node or anything under it changes |
+| `tree::hash` | whether two trees read the same, also in another run of the program and on another computer |
+
+A source of 529,000 nodes takes these times:
+
+| To find | Going through the source | From the tables |
+|---|---|---|
+| all 5,600 nodes of one kind | 4.5 ms | 0.003 ms |
+| what points at one node | 3.5 ms | 0.003 ms, after 9 ms once for every node |
+
+**What a program made from a part is fresh while the part's number is the same,** so a picture of it, a list of its rows or a check of it asks
+one question. When the number has risen, a walk goes only into the children whose own number rose.
+
+### Entities and components
+
+A scene of entities and components is a source as it is:
+
+| In an entity component system | In a source |
+|---|---|
+| entity | a node |
+| component | a child of it with a plain record, whose kind is `single` |
+| tag, such as "player" | such a child whose kind has no record |
+| parent and child | the tree, which keeps the order of children |
+| one entity pointing at another | a reference |
+| resource, one for the whole world | a component of the root |
+| query | `of_kind` for the rarest of the kinds, and the parent of each |
+| system | a function over `column` and `column_mut` |
+
+Two people who add the same component to one entity make two versions of one thing, which a merge tells of. Two who change two fields of one
+component both keep their change.
+
+A scene of 100,000 entities, each with a place, a motion, a health and a team:
+
+| | |
+|---|---|
+| the values alone | 3.7 MB |
+| the file, and compressed | 6.2 MB, 3.0 MB |
+| reading it whole | 73 ms |
+| in memory | 37 MB |
+| the place and the motion of every entity, through the tree | 5.7 ms |
+| adding motion to place, over their columns | 0.07 ms, and 0.5 ms to say that every place changed |
+| a copy of the four columns, for a run that leaves the source as it is | 0.6 ms |
+
+After a source is read, the columns of two kinds are in one order where every entity has both. Elsewhere a program makes a list of the pairs
+once, which takes 7 ms here, and adding through it takes 0.3 ms.
 
 ### Changes, undo and merging
 
@@ -391,7 +447,17 @@ it again, merge the work into it, and save that.
 Blocks that a save left behind stay in the file until `File::compact` writes it whole. Until then a source that was opened before goes on
 reading what it opened.
 
-`How` says how much a file tells of its kinds, and how hard its blocks are compressed. Compressed or not, a source has one state.
+`How` says how hard the blocks are compressed, and how much the file tells of its kinds:
+
+| `Described` | A reader can | It suits |
+|---|---|---|
+| `Sealed` | read the bytes of a kind whose layout it has already, and refuse the others | a build that goes with the program that reads it |
+| `ByReference` | and fetch the rest from the library, in the state the file names | the smallest file that other programs open |
+| `Shapes` | and read, compare, merge and migrate the file alone | editing and sharing. It is the default |
+| `Everything` | and show what each field means | an archive, or a file for someone who has nothing else |
+
+A source that is edited says `ByReference` or more. A sealed one whose kinds have changed since can't be migrated, only made again from what it
+was built from. However it is compressed and whatever it tells, a source has one state.
 
 ### A part of a source
 
@@ -400,6 +466,16 @@ reading what it opened.
 
 `File::copy` writes a copy that holds some of the chunks. The copy knows all of them by their hashes, `File::missing` lists what it lacks,
 and `File::add_blocks` takes what arrived, from wherever it came. So a source can be shown before it is all there.
+
+### Builds
+
+Those who read, play or run a source need other content than those who edit it: one flat picture where an editor keeps layers, and no comments
+or guides. `supersource build` and `build::build` make a source of its own from the edited one, which stays as it is. Nodes of an
+`editor_only` kind are left out, and a program may put something else in the place of each node that is left.
+
+The build names the state it was made from. So it can be traced and made again, and a program that keeps builds makes none for a state that has
+one. A build is worth it when it is smaller, when it holds content that is worked out already, or when it keeps drafts back. A program that only
+needs a part of a source can read the edited file, a chunk at a time.
 
 ### Files of other programs
 
@@ -414,6 +490,27 @@ program read or wrote them. When the source has the state of one, that file is u
 - **What a source may not hold.** `check` tells what is not as the records say, and a family of kinds has rules of its own.
 - **Histories.** A state's hash names a state, and a step is the way between two. Which to keep is a person's choice, and a program that
   keeps its steps, such as the work since the last save, writes them as nodes of its own kinds.
+
+## Beside other formats
+
+| | It is for | Like this one | Unlike it |
+|---|---|---|---|
+| [FlatBuffers](https://flatbuffers.dev/internals/) | records read where they lie | a plain record is the same bytes as a struct there | a piece has no identity, so two people's edits can't be merged. A field is known by its place or a number, and lengths have 32 bits |
+| [Cap'n Proto](https://capnproto.org/encoding.html) | messages read where they lie | little-endian, with plain values side by side | a record is rounded to 8 bytes, a value is stored against its default, and a field is known by a number |
+| [Protocol Buffers](https://protobuf.dev/programming-guides/proto3/) | messages between services | records, lists and enums | a field is its number and its value in as few bytes as it takes, so it is read into memory first |
+| [Arrow](https://arrow.apache.org/docs/format/Columnar.html) | large tables | numbers packed side by side, as a kind's column is in memory | each field of a record has a column of its own |
+| [Kaitai Struct](https://doc.kaitai.io/user_guide.html) | describing files that exist | fields at places, enums and limits | the description lies outside the file |
+| [USD](https://openusd.org/release/usdfaq.html) | scenes made of other scenes | an original, and what differs from it | a change names its target by a path, so it is lost when the target is renamed or moved |
+
+Four choices follow from what a source is for:
+
+- **A field is known by the node that declares it.** Formats that know it by a number have people write the numbers, since a name is all else
+  they have. A field here has a number only where a file of another system gives it one.
+- **Records are declared as nodes, with no language of their own.** A declaration then has an id, notes, and things that point at it, and it is
+  compared and merged as everything is. Text is one way to show it.
+- **Nodes are packed in the file and are tables in memory.** A node of a program's source takes about 13 bytes in its file and 86 in memory.
+  A file that is used where it lies would be several times as large, and a program only has the chunks in memory that it reads.
+- **The tree stays.** Layers, pages and statements have an order that means something. What the tables end is walking the tree to find things.
 
 ## Layout
 

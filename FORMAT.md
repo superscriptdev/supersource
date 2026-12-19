@@ -426,7 +426,7 @@ for it here. Moving to another state changes one dependency.
 ### A build
 
 A build is a source made from an edited one for those who read it, play it or run it. It leaves out every node whose kind has the fact
-32, with what is in it and the references to it. Every other node keeps its id. The build's own id is the first 16 bytes of the SHA-256
+2, with what is in it and the references to it. Every other node keeps its id. The build's own id is the first 16 bytes of the SHA-256
 of `supersource build 1` and the id of the source it is made from, so one state makes one build.
 
 ## What a state's hash is
