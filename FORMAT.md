@@ -1,0 +1,332 @@
+# The file, byte by byte
+
+This page is enough to write a reader or a writer of a source in any language. It covers version 1.0. The words are
+those of [VOCABULARY.md](VOCABULARY.md), and `tests/files` holds files with what each of them reads as, so an
+implementation can be checked against them.
+
+Reading a source takes SHA-256 (FIPS 180-4) and Deflate (RFC 1951), and nothing else from outside.
+
+## The shape of it
+
+**A file is blocks and an index of them.** A block is a run of bytes with a hash. Some blocks hold nodes, some hold a piece of
+one large payload, one holds what the kinds are, and the index says where each lies.
+
+```text
+header          144 bytes, with two slots that name the newest head
+blocks …        in any order, with dead ones between them
+pages           the index, cut into blocks of its own
+head            the source's identity, and where the pages are
+```
+
+Four rules make the rest follow.
+
+- **A block of nodes stands alone.** It says which kinds it uses by their identity, so it reads the same in any file, on the
+  wire and in a store.
+- **A block is named by the hash of its bytes before compression.** One block compressed and uncompressed is one block, and two
+  parts with the same bytes are stored once.
+- **Where a source is cut into blocks follows from its nodes alone.** Two programs that save one state write the same blocks.
+- **Bytes in a file are never changed,** except the two slots of the header. A save adds blocks and then moves the header to the
+  new head, so a save that is cut short leaves the file as it was.
+
+## Numbers and text
+
+Every fixed number is little-endian.
+
+| Written | Is |
+|---|---|
+| `u8` `u16` `u32` `u64` | a number of that many bits |
+| `uvar` | a number of up to 64 bits, seven bits a byte from the lowest up, with the top bit set in every byte but the last. It takes the fewest bytes it can, and a reader refuses a longer one |
+| `svar` | a signed number as a `uvar`: 0, -1, 1, -2, 2 are written 0, 1, 2, 3, 4 |
+| `text` | a `uvar` length, then that many bytes of UTF-8 |
+| `id` | 16 bytes, a source's identity, as its 32 hexadecimal digits read |
+| `hash` | 32 bytes, a SHA-256 |
+| `list` of something | a `uvar` count, then that many of it |
+
+A node's id is at most 2^63 - 2. Where an `svar` may name no node, -1 says so.
+
+## The header
+
+| At | Bytes | Holds |
+|---|---|---|
+| 0 | 8 | `8F 53 53 52 43 0D 0A 1A`, which is a byte no text begins with, `SSRC`, a line's end and an end of file |
+| 8 | 2 | the major version, 1 |
+| 10 | 2 | the minor version, 0 |
+| 12 | 4 | zero |
+| 16 | 64 | a slot |
+| 80 | 64 | a slot |
+
+A slot names a head:
+
+| At | Bytes | Holds |
+|---|---|---|
+| 0 | 8 | its generation, from 1 up. Zero is an empty slot |
+| 8 | 8 | where the head lies in the file |
+| 16 | 8 | the head's length |
+| 24 | 32 | the head's hash |
+| 56 | 8 | the first 8 bytes of a SHA-256 of the 56 bytes before it |
+
+**The newest head is the one in the slot with the highest generation** whose own check is right, that lies inside the file and whose
+bytes have the hash it gives. When the newest slot fails any of these, a reader takes the other. A file where both fail is
+damaged.
+
+A save that appends writes its blocks, pages and head after everything in the file and flushes them to the disk. It then
+writes the slot that does not hold the newest generation, with the next one, and flushes again.
+
+## A place
+
+A head and a page name other blocks by a place:
+
+```text
+place    uvar offset · uvar length · uvar stored · hash
+```
+
+- `offset` is where the block lies in the file, or 0 when **this copy does not hold it**.
+- `length` is the length of the block's bytes, and `hash` their SHA-256.
+- `stored` is 0 when the bytes lie as they are. Otherwise the block is compressed by raw Deflate, and `stored` is how many bytes it
+  takes in the file.
+
+A reader checks the hash of the bytes after it decompresses them, and refuses a length that Deflate can't make of the bytes there
+(1,032 for each stored byte, and 64 beside them). A block of nodes, a page and the kinds are at most 2^30 bytes.
+
+## The head
+
+```text
+u8 3
+id source · svar root · uvar next id
+u8 described
+hash state
+place of the kinds
+list of pages:   place
+list of others:  uvar type · place
+```
+
+- **The root** is the node every other lies under. A source with no node has -1.
+- **The next id** is above every id the source holds or has held. A program that adds a node gives it this id or a higher one.
+- **Described** is how much the file says about its kinds: 0 sealed, 1 by reference, 2 shapes, 3 everything
+  ([the kinds](#the-kinds)).
+- **The state** is the hash in [What a state's hash is](#what-a-states-hash-is).
+- **Others** are blocks of a type this page doesn't know. A reader keeps them, and a save carries them over with their bytes
+  unchanged.
+
+## Cutting a source into blocks
+
+Every node has a **weight**: 16, and 8 for each reference, and the bytes of its references' data, and the bytes of its payload. A
+[large payload](#large-payloads) counts 32 for each of its pieces.
+
+A node that has children is **open** when it and everything under it weigh more than 65,536 together. An open node lies in a block
+apart from its children. Any other node lies in one block with all that is under it.
+
+The children of an open node are put into **groups**, in their order, and each group is a block. A group ends before a child when
+one of these holds:
+
+- the group weighs more than 65,536 with the child in it. A child that is open counts its own weight alone
+- the group weighs at least 16,384 without the child, and the child's id times `9E3779B97F4A7C15` (hexadecimal, in 64 bits that
+  wrap) is below 2^61
+
+The second rule lets the cut find its way back to the same places after a node is added, so an edit changes the blocks near it and
+leaves the others.
+
+The root is a group of its own, with no parent.
+
+## A block of nodes
+
+A block holds one group: the nodes in it, called its **tops**, and under each that is not open everything it holds. The nodes are
+in order, a parent before its children.
+
+```text
+u8 1
+svar parent                       the node the tops lie under, -1 for the root
+uvar tops                         how many there are
+list of libraries:   id
+list of kinds:       uvar library · u64 number · uvar size
+list of relations:   uvar library · u64 number
+list of others:      uvar, the id of a node outside the block that a reference here names, less the one before it, rising
+uvar nodes                        how many the block holds
+ids                               for each node: svar, its id less the id before it (0 before the first)
+nodes                             for each node:
+    uvar  its place in the list of kinds
+    uvar  its number of children · 2, or 1 when it is open
+    uvar  its number of references
+    for each reference: uvar, relation · 4 + (data ? 2 : 0) + (unbound ? 1 : 0)
+targets                           for each reference that is bound: uvar, its target's place among the block's nodes · 2,
+                                  or its place in the list of others · 2 + 1
+data                              for each reference with data: uvar length, and the bytes
+lengths                           for each node whose kind's size is 0: uvar, its length · 2 + (large ? 1 : 0)
+payloads                          kind by kind as the list has them, and node by node within each
+```
+
+- **A kind and a relation are listed** in the order they are first met, going through the nodes. **A library is listed** in the order
+  the list of kinds and then the list of relations first name it.
+- **A kind's size** is one more than the length of its payloads when all of them in this block are as long as each other and none is
+  large. Otherwise it is 0, and each length is written.
+- **The payloads of one kind lie together,** so a reader can copy them into a table of that kind at once.
+- **An open node is written with 1** in place of its number of children. Its children are the tops of the blocks whose parent it is,
+  in the order the index has them.
+- Data of no bytes is written as no data. A reference's data is at most 65,535 bytes.
+
+### Large payloads
+
+A payload of more than 65,536 bytes is large. It is cut into pieces of 1,048,576 bytes, the last one shorter, and each piece is a
+block of nothing but those bytes. In the payload's place the node's block has the hash of each piece, 32 bytes each, in order.
+
+The pieces of one payload that the index lists for the first time lie one after another in a file that is written whole and not
+compressed, so a program can map such a payload and read it as one run.
+
+## The index
+
+The index lists every block of nodes in the order of the source, a parent's block before the blocks of its children, and the
+children of an open node straight after the block it lies in, each followed by what is under its own open nodes. A piece comes
+after the first block of nodes that uses it, in the order of the nodes.
+
+The index is cut into **pages**. A page ends before a block of nodes when its entries are at least 32,768 bytes, or at least 8,192
+bytes with a block whose first top has an id that ends a group by the second rule [above](#cutting-a-source-into-blocks).
+
+```text
+u8 2
+list of entries, each:
+    place
+    u8 what                       0 a block of nodes, 1 a piece
+    for a block of nodes:
+        svar parent
+        list of tops:             svar id less the id of the top before it (0 before the first) · uvar kind · uvar weight · u8 labelled · text
+        uvar nodes
+        list of kinds in it:      uvar, each less the one before it, rising
+        list of relations in it:  uvar, the same way
+        list of runs of ids:      uvar, the run's start less the end of the run before it · uvar length
+```
+
+- **A kind and a relation here are places in the [kinds](#the-kinds)** of this file.
+- **A top's weight** is what it counts in its group by [the cut](#cutting-a-source-into-blocks), so a program can cut the source again
+  without reading the parts that did not change.
+- **A top's label** is there when its kind holds text and nothing else, and the text is at most 256 bytes: 1 and then the text.
+  Otherwise `labelled` is 0 and no text follows.
+- **A run of ids** goes from an id in the block to a later one with no id of another block between them. So the block that holds
+  a node is found from its id without reading any block, and an id in no run belongs to no node.
+
+A reader that has the pages knows every part of the source by its id, its kind and its label, knows what lies in what down to the
+open nodes' children, and can say of any reference whether its target is read, not read yet, not held by this copy, or gone.
+
+## The kinds
+
+One block says what the kinds and relations are called and how their bytes read.
+
+```text
+u8 4
+list of libraries:   id · u8 pinned · hash, when it is pinned
+list of shapes
+list of kinds:       uvar library · u64 number · text label · u16 facts · u8 has · …
+list of relations:   uvar library · u64 number · text label · u8 has · …
+```
+
+`has` is 0 when nothing is said of its bytes, 1 with the hash of its [layout](#what-a-layouts-hash-is), and 2 with a `uvar`, the
+place of its shape in the list.
+
+| `described` | Every kind and relation has |
+|---|---|
+| 0, sealed | a layout's hash |
+| 1, by reference | a layout's hash, and its library is pinned to the state that declares it |
+| 2, shapes | its shape |
+| 3, everything | its shape, with the notes and the units of its fields |
+
+A kind whose shape nobody knows has 0 at every level.
+
+| A kind's facts | |
+|---|---|
+| 4 | what is inside its nodes is bytes to keep, and that is declared |
+| 8 | the order of its nodes' children means something |
+| 16 | its nodes are about the node they lie in |
+| 32 | its nodes matter while the source is edited, and a build leaves them out |
+| 64 | a node holds one of it at most |
+
+The other bits are zero.
+
+### A shape
+
+A shape is a record or a choice.
+
+```text
+record   u8 1 · identity · text name · u8 facts · uvar size · u8 align · list of fields
+field    identity · text name · type · uvar offset · uvar count · uvar says · …
+choice   u8 2 · identity · text name · u8 tag · uvar size · u8 align · uvar room · list of cases
+case     identity · text name · svar value · uvar record
+identity uvar library + 1 · uvar number, or 0 alone for none
+```
+
+| `type` | |
+|---|---|
+| 1 to 12 | `i8` `i16` `i32` `i64` `u8` `u16` `u32` `u64` `f16` `f32` `f64` `bool` |
+| 16 · `uvar` size | that many bytes nothing is said of |
+| 17 · `uvar` shape | a shape in the list |
+| 18 | text |
+| 19 | bytes |
+| 20 · `type` | a list of that type |
+
+**A record's fields lie at their offsets,** inside its `size` bytes. A record that a program lays out puts each number at a multiple of
+its own size and is as long as a multiple of the largest, which `align` gives. One made for another program's bytes may put them
+anywhere, with an `align` of 1. A field with a `count` above 1 is that many side by side.
+
+**One field may be the record's body,** which is a text, bytes or a list whose items have a fixed size. It lies after the `size` bytes
+and goes on to the end of the payload. Which field it is stays as it was first declared.
+
+**Any other field of text, bytes or a list is a node of its own,** a child of the record's node. Its kind is the field, since a field
+and a kind are both known by a library and a number. A list whose items have no fixed size has each item as a child of that node.
+
+**A choice's** `tag` is the number type of its value. Where its cases hold fields, they are a record that starts at `room`, and a
+case names the record by its place in the list plus one, or 0 when it holds none.
+
+What a field `says` beyond that is a set of bits, and what each brings follows in their order:
+
+| Bit | | Follows |
+|---|---|---|
+| 1 | it is the body | |
+| 2 | its number stands for 0 to 1, or -1 to 1 when it has a sign | |
+| 4 | its usual value | as many bytes as the field covers |
+| 8 | its least value | the bytes of one |
+| 16 | its greatest value | the bytes of one |
+| 32 | its sides, for a list that is a grid read row by row | a list of fields of this record, each a `uvar` |
+| 64 | it has to be there | |
+| 128 | it is no longer used | |
+| 256 | its unit | `text` |
+| 512 | a note about it | `text` |
+| 1024 | its number in another system | `uvar` |
+
+A record's `facts` is 1 when its fields change as one, so a merge takes it whole.
+
+A flat field names a shape that comes before its own record in the list, so no record lies inside itself. A list may name any
+shape.
+
+### What a layout's hash is
+
+Two shapes that lay their bytes out alike have one hash. It is the SHA-256 of this, with only those fields of a record that lie in
+the payload, since a field that is a node of its own has no place in the bytes:
+
+```text
+record   u8 1 · uvar size · list of fields:  text name · type · uvar offset · uvar count · u8 (body ? 1 : 0) + (0 to 1 ? 2 : 0)
+choice   u8 2 · u8 tag · uvar size · uvar room · list of cases:  text name · svar value · the hash of its record's layout, or 32 zeros
+type     as above, with the hash of the shape's layout after 17 in place of its number
+```
+
+## What a state's hash is
+
+A state's hash names one exact version of a source, however it lies in a file. It is the SHA-256 of:
+
+```text
+"supersource state 1"             19 bytes
+id source · svar root
+the hash of each block of nodes, in the order of the index
+for each kind a node has, by library and number:          id library · u64 number · the hash of its layout, or 32 zeros
+for each relation a reference has, the same way
+```
+
+It follows from the index and the kinds alone, so a copy that holds some of a source's blocks still says which state it is of.
+Compression, how much a file says about its kinds, labels, notes and dead blocks leave it as it is.
+
+## Reading bytes from anyone
+
+A reader bounds what it takes by the bytes there are.
+
+- A count is checked against the bytes left before memory is taken for it. A node takes 4 bytes at least.
+- A block whose hash is wrong is **damaged**. A reader that reads a source whole says which blocks are, and reads the others.
+- These are refused: a node in two blocks or twice in one, a block whose parent is not an open node of a block before it, tops
+  that differ from what the index says, an id at or above the next id, text that is not UTF-8, bytes left over at the end of a block,
+  and a block that another program would have written with other bytes, such as a number in more bytes than it takes.

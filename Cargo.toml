@@ -1,0 +1,28 @@
+[package]
+name = "supersource"
+version = "1.0.0"
+edition = "2024"
+description = "A file format for graphs, and a filesystem for what is stored in them."
+publish = false
+
+# Nothing from outside: the format needs SHA-256 and Deflate, and both are in src/bytes.
+[dependencies]
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "supersource"
+path = "src/main.rs"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "unwind"
+
+# The tests go through thousands of sources, which takes minutes unoptimised.
+[profile.dev]
+opt-level = 2
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
