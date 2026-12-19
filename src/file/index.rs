@@ -356,8 +356,8 @@ fn libraries(kinds: &Kinds, of_kinds: &[&About], shapes: &[bool]) -> Vec<SourceI
             Shape::Record(record) => {
                 record.identity.into_iter().chain(record.fields.iter().filter_map(|field| field.identity)).for_each(&mut named)
             }
-            Shape::Choice(choice) => {
-                choice.identity.into_iter().chain(choice.cases.iter().filter_map(|case| case.identity)).for_each(&mut named)
+            Shape::Enum(enum_) => {
+                enum_.identity.into_iter().chain(enum_.cases.iter().filter_map(|case| case.identity)).for_each(&mut named)
             }
         }
     }

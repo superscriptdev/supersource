@@ -117,8 +117,8 @@ fn check_each(source: &Source, ids: impl Iterator<Item = Id>) -> Vec<Finding> {
 
 /// The fields of a record that are nodes of their own and have to be there.
 fn needed(kinds: &Kinds, reads: Reads) -> Vec<(Name, &str)> {
-    // A choice has the fields of the case it is, which the bytes of each node say.
-    if matches!(reads, Reads::Shape(at) if matches!(kinds.shapes()[at as usize], Shape::Choice(_))) {
+    // An enum has the fields of the case it is, which the bytes of each node say.
+    if matches!(reads, Reads::Shape(at) if matches!(kinds.shapes()[at as usize], Shape::Enum(_))) {
         return Vec::new();
     }
     let needed = kinds.fields_apart(reads).into_iter().filter(|field| field.says.required);
@@ -217,13 +217,13 @@ impl<'a> Bytes<'a> {
     fn shape(&mut self, at: u32, bytes: &[u8]) -> Fine {
         match &self.kinds.shapes()[at as usize] {
             Shape::Record(record) => self.record(at, record, bytes),
-            Shape::Choice(choice) => {
-                let tag = choice.tag.size() as usize;
-                let value = choice.tag.whole(&bytes[..tag]).unwrap_or_default();
-                let Some(case) = choice.cases.iter().find(|case| case.value as i128 == value) else {
-                    return Err(format!("is {value}, which none of the choices of `{}` is", choice.name));
+            Shape::Enum(enum_) => {
+                let tag = enum_.tag.size() as usize;
+                let value = enum_.tag.whole(&bytes[..tag]).unwrap_or_default();
+                let Some(case) = enum_.cases.iter().find(|case| case.value as i128 == value) else {
+                    return Err(format!("is {value}, which none of the cases of `{}` is", enum_.name));
                 };
-                let room = choice.room as usize;
+                let room = enum_.room as usize;
                 let mut end = room;
                 if let Some(record) = case.record {
                     end = room + self.kinds.shapes()[record as usize].size() as usize;

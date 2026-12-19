@@ -49,7 +49,7 @@ fn records() -> Source {
     let root = source.kinds.use_kind(supersource::kinds::Name::new(source.id, 0), "library");
     source.add_root(root, &[]).unwrap();
     let declared = r#"library  0x   n0
-  choice  {} "Ink"   @ink
+  enum  {} "Ink"   @ink
     case  {value 0} "none"
     case  {value 5} "mixed"
       field  {holds u8, count 4, normalised true} "channels"

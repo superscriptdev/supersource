@@ -143,8 +143,8 @@ fn shape(kinds: &Kinds, at: u32, deep: usize, above: &mut Vec<u32>, lines: &mut 
                 inside(&field.holds, lines);
             }
         }
-        Shape::Choice(choice) => {
-            for case in &choice.cases {
+        Shape::Enum(enum_) => {
+            for case in &enum_.cases {
                 let mut line = format!("{indent}= ");
                 name(&mut line, &case.name);
                 lines.push(format!("{line}  {}", case.value));
@@ -206,7 +206,7 @@ fn holds(kinds: &Kinds, holds: &Type) -> String {
         Type::Shape(at) => match &kinds.shapes()[*at as usize] {
             Shape::Record(record) if record.name.is_empty() => "record".into(),
             Shape::Record(record) => record.name.clone(),
-            Shape::Choice(choice) => format!("one of {}", choice.name),
+            Shape::Enum(enum_) => format!("one of {}", enum_.name),
         },
     }
 }

@@ -377,7 +377,7 @@ mod tests {
     use crate::Id;
     use crate::SourceId;
     use crate::chance::Chance;
-    use crate::kinds::shape::{Case, Choice, Field, Number, Record, Shape, Type};
+    use crate::kinds::shape::{Case, Enum, Field, Number, Record, Shape, Type};
     use crate::kinds::{Kind, Relation};
     use crate::kinds::{Name, Reads};
 
@@ -388,7 +388,7 @@ mod tests {
         let number = |number| Type::Number(number);
         let shapes = [
             Shape::Record(Record { align: 1, fields: vec![Field::body("", Type::Text)], ..Record::default() }),
-            Shape::Choice(Choice {
+            Shape::Enum(Enum {
                 identity: Some(Name::new(library, 2)),
                 name: "Side".into(),
                 tag: Number::U8,

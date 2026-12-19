@@ -57,10 +57,11 @@ tells in one comparison whether a part changed.
 
 ## Kinds and records
 
-**kind**: What a node is. A node can be given another kind and stays the node it is.
+**kind**: What a node is. A kind points at the record or the enum that its payload is. A node can be given another kind and stays the
+node it is.
 
 **identity of a kind**: The source id of the library that declares it and a number there. A rename keeps it. Relations, records,
-choices, cases and fields have one too.
+enums, cases and fields have one too.
 
 **label**: What a kind or a relation is called. Two kinds may have one label.
 
@@ -73,12 +74,12 @@ node of its own whose kind is the field.
 
 **body**: The one field that lies after the others and goes on to the end of the payload: a text, bytes or a list.
 
-**choice**: A value that is one of some **cases**, such as `none` or `far`. A case may hold fields of its own.
+**enum**: A value that is one of some **cases**, such as `none` or `far`. A case may hold fields of its own.
 
-**shape**: A record or a choice as a file describes it.
+**shape**: The word of [FORMAT.md](FORMAT.md) and the library for either, a record or an enum.
 
-**layout**: What a shape says of where its bytes lie. Two shapes with one layout read the same bytes alike, whatever they say of them
-beside that, and a layout has a hash.
+**layout**: Where the bytes of a record or an enum lie. Two with one layout read the same bytes alike, whatever they say of them beside
+that, and a layout has a hash.
 
 **usual value**: What a field is where nobody says. A new field has it in the nodes that were there before it.
 
@@ -118,7 +119,7 @@ the newest.
 **dead**: Said of bytes in a file that no head names, since a save wrote others in their place. Compacting a file leaves them out.
 
 **described**: How much a file says of its kinds: the hash of each layout (**sealed**), that and the state of its library, its whole
-shape, or that with notes and units.
+record or enum, or that with notes and units.
 
 ## Change
 

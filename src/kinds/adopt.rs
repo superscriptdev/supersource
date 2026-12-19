@@ -100,7 +100,7 @@ fn same_shape(here: &[Shape], one: u32, there: &[Shape], two: u32, met: &mut Has
                     alike && same_type(&one.holds, &two.holds, &mut same)
                 })
         }
-        (Shape::Choice(one), Shape::Choice(two)) => {
+        (Shape::Enum(one), Shape::Enum(two)) => {
             let alike = (&one.identity, &one.name, one.tag, one.size, one.align, one.room)
                 == (&two.identity, &two.name, two.tag, two.size, two.align, two.room);
             alike

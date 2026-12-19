@@ -2,7 +2,7 @@
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
-use supersource::kinds::shape::{Case, Choice, Field, Number, Record, Shape, Type, size_of};
+use supersource::kinds::shape::{Case, Enum, Field, Number, Record, Shape, Type, size_of};
 use supersource::kinds::{Kinds, Name, Reads, facts};
 use supersource::records::lay_out;
 use supersource::{Id, Kind, Payload, Relation, Source, SourceId};
@@ -332,16 +332,16 @@ pub fn shapes(chance: &mut Chance) -> Kinds {
     let cases = values(1 + chance.up_to(5), chance).into_iter().enumerate();
     let cases: Vec<Case> =
         cases.map(|(at, value)| Case { identity: None, name: format!("case {at}"), value, record: None }).collect();
-    let mut choice = Choice { identity: None, name: "Side".into(), tag: Number::I32, size: 4, align: 4, room: 4, cases };
+    let mut enum_ = Enum { identity: None, name: "Side".into(), tag: Number::I32, size: 4, align: 4, room: 4, cases };
     if chance.up_to(2) == 0 {
         let fields = vec![Field::new("left", Type::Number(Number::F64), 0)];
         let of_case = Record { size: 8, align: 8, fields, name: "case 0".into(), ..Record::default() };
-        choice.cases[0].record = Some(kinds.add_shape(Shape::Record(of_case)).unwrap());
-        (choice.size, choice.align, choice.room) = (16, 8, 8);
+        enum_.cases[0].record = Some(kinds.add_shape(Shape::Record(of_case)).unwrap());
+        (enum_.size, enum_.align, enum_.room) = (16, 8, 8);
     }
-    let choice = kinds.add_shape(Shape::Choice(choice)).unwrap();
+    let enum_ = kinds.add_shape(Shape::Enum(enum_)).unwrap();
     let kind = kinds.use_kind(Name::new(SourceId([5; 16]), 1), "side");
-    kinds.describe(kind, facts::ONE, Reads::Shape(choice));
+    kinds.describe(kind, facts::ONE, Reads::Shape(enum_));
     let relation = kinds.use_relation(Name::new(SourceId([5; 16]), 2), "to");
     kinds.describe_relation(relation, Reads::Shape(0));
     kinds

@@ -5,7 +5,7 @@ mod common;
 use common::{ByHand, Chance, FOLDER, LIBRARY, PLACE, TAG, edit, empty};
 use supersource::check::{What, check, wrong};
 use supersource::elsewhere::{There, dependencies, stand_for};
-use supersource::kinds::shape::{Case, Choice, Field, Number, Record, Says, Shape, Type};
+use supersource::kinds::shape::{Case, Enum, Field, Number, Record, Says, Shape, Type};
 use supersource::kinds::{Kinds, Name, Reads, facts};
 use supersource::{Hash, Id, Payload, Relation, Source, SourceId, build, file, tree};
 
@@ -38,10 +38,10 @@ fn bytes_that_are_not_as_their_record_says_are_told_of() {
 
     let cases = [("none", 0, None), ("far", 3, Some(0))];
     let cases = cases.map(|(name, value, record)| Case { identity: None, name: name.into(), value, record });
-    let choice = Choice { identity: None, name: "Reach".into(), tag: Number::U8, size: 8, align: 4, room: 4, cases: cases.into() };
-    let far = [Shape::Record(record(2, vec![number("by", Number::U16, 0)])), Shape::Choice(choice)];
+    let enum_ = Enum { identity: None, name: "Reach".into(), tag: Number::U8, size: 8, align: 4, room: 4, cases: cases.into() };
+    let far = [Shape::Record(record(2, vec![number("by", Number::U16, 0)])), Shape::Enum(enum_)];
     assert_eq!(said(&far, &[3, 0, 0, 0, 9, 9, 0, 0]), "");
-    assert!(said(&far, &[1, 0, 0, 0, 0, 0, 0, 0]).contains("none of the choices"));
+    assert!(said(&far, &[1, 0, 0, 0, 0, 0, 0, 0]).contains("none of the cases"));
     assert!(said(&far, &[0, 0, 0, 0, 9, 0, 0, 0]).contains("holds more than its case `none`"));
     assert!(said(&far, &[3, 0, 0, 0, 9, 9, 1, 0]).contains("holds more than its case `far`"));
 

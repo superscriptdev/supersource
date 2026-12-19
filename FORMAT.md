@@ -273,12 +273,12 @@ The other bits are zero.
 
 ### A shape
 
-A shape is a record or a choice.
+A shape is a record, which has fields, or an enum, which is one of some cases. A kind says which shape its payload has.
 
 ```text
 record   u8 1 · identity · text name · u8 facts · uvar size · u8 align · list of fields
 field    identity · text name · type · uvar offset · uvar count · uvar says · …
-choice   u8 2 · identity · text name · u8 tag · uvar size · u8 align · uvar room · list of cases
+enum     u8 2 · identity · text name · u8 tag · uvar size · u8 align · uvar room · list of cases
 case     identity · text name · svar value · uvar record
 identity uvar library + 1 · uvar number, or 0 alone for none
 ```
@@ -300,12 +300,12 @@ anywhere, with an `align` of 1. A field with a `count` above 1 is that many side
 and goes on to the end of the payload. Which field it is stays as it was first declared.
 
 **Any other field of text, bytes or a list is a node of its own,** a child of the record's node, and so is one that says it. A record or
-a choice with such fields, or with a body, lies in no other, so a field that holds one is a node too. The node's kind is the field,
+an enum with such fields, or with a body, lies in no other, so a field that holds one is a node too. The node's kind is the field,
 since a field and a kind are both known by a library and a number. Its payload is the value: a text, bytes or a list as the body of a
-record that has nothing else, and a record or a choice as it is. A list whose items have no fixed size, or take no bytes, is a node of the
+record that has nothing else, and a record or an enum as it is. A list whose items have no fixed size, or take no bytes, is a node of the
 field for each item, in their order.
 
-**A choice's** `tag` is the number type of its value. Where its cases hold fields, they are a record that starts at `room`, and a
+**An enum's** `tag` is the number type of its value. Where its cases hold fields, they are a record that starts at `room`, and a
 case names the record by its place in the list plus one, or 0 when it holds none.
 
 What a field `says` beyond that is a set of bits, and what each brings follows in their order:
@@ -325,7 +325,7 @@ What a field `says` beyond that is a set of bits, and what each brings follows i
 | 1024 | its number in another system | `uvar` |
 | 2048 | it is a node of its own, which text, bytes and a list that are not the body are without it | |
 
-The bytes of one are as many as a number takes, as a type of 16 says, or as the `size` of a record or a choice, and for a list those of
+The bytes of one are as many as a number takes, as a type of 16 says, or as the `size` of a record or an enum, and for a list those of
 an item. A text and bytes have no such value.
 
 A record's `facts` are two bits.
@@ -346,11 +346,11 @@ the payload, since a field that is a node of its own has no place in the bytes:
 
 ```text
 record   u8 1 · u8 may be unset · uvar size · list of fields:  text name · type · uvar offset · uvar count · u8 (body ? 1 : 0) + (0 to 1 ? 2 : 0)
-choice   u8 2 · u8 tag · uvar size · uvar room · list of cases:  text name · svar value · the hash of its record's layout, or 32 zeros
+enum     u8 2 · u8 tag · uvar size · uvar room · list of cases:  text name · svar value · the hash of its record's layout, or 32 zeros
 type     as above, with the hash of the shape's layout after 17 in place of its number
 ```
 
-**Bytes of a record that no field covers are zero,** and so are those that a choice's case leaves free. Two records that say the same
+**Bytes of a record that no field covers are zero,** and so are those that an enum's case leaves free. Two records that say the same
 are then the same bytes. An empty payload of a kind whose record has fields is a node nobody has given a value yet.
 
 ## Supersource's own kinds
@@ -361,7 +361,7 @@ them as it does any other. With them a source declares the records of its own ki
 | Number | Kind | Its payload |
 |---|---|---|
 | 1 | `record` | `size` u64 at 0 · `align` u8 at 8 · `together` bool at 9 · `partial` bool at 10 · 5 zeros · its name |
-| 2 | `choice` | `size` u64 at 0 · `room` u64 at 8 · `align` u8 at 16 · `tag` u8 at 17 · 6 zeros · its name |
+| 2 | `enum` | `size` u64 at 0 · `room` u64 at 8 · `align` u8 at 16 · `tag` u8 at 17 · 6 zeros · its name |
 | 3 | `field` | `offset` i64 at 0 · `count` u64 at 8 · `raw` u64 at 16 · `elsewhere` i64 at 24 · `holds` u8 at 32 · `lists` u8 at 33 · `body` bool at 34 · `normalised` bool at 35 · `required` bool at 36 · `retired` bool at 37 · `apart` bool at 38 · a zero · its name |
 | 4 | `case` | `value` i64 at 0 · its name |
 | 5 | `kind` | `closed`, `ordered`, `about`, `editing` and `one`, a bool each from 0 on · what it is called |
@@ -377,7 +377,7 @@ A field has a `usual` value of -1 for `offset` and `elsewhere` and of 1 for `cou
 
 | Number | Relation | From | To |
 |---|---|---|---|
-| 1 | `holds` | a field, a kind or a relation | the record or the choice it holds |
+| 1 | `holds` | a field, a kind or a relation | the record or the enum it holds |
 | | | a record | one whose fields it begins with |
 | 2 | `side` | a field that is a grid | a field with the length of a side, the rows first |
 | 3 | `of` | an `elsewhere` node | the dependency its node is in |
@@ -385,14 +385,14 @@ A field has a `usual` value of -1 for `offset` and `elsewhere` and of 1 for `cou
 
 ### A record declared as nodes
 
-The fields of a record are its children in their order, the cases of a choice are its children, and the fields a case holds are the
-case's. The identity of a kind, a relation, a record, a choice, a case and a field is the id of the source that declares it with the
+The fields of a record are its children in their order, the cases of an enum are its children, and the fields a case holds are the
+case's. The identity of a kind, a relation, a record, an enum, a case and a field is the id of the source that declares it with the
 number of its node, so a rename or a move leaves it the one it is.
 
 A field that is a node of its own is a kind of that identity too, called what the field is. A node holds one of it at most, unless it
 is a list with a node for each item.
 
-A field's `holds` is the number of its type, where 17 is the record or the choice its reference `holds` names. `lists` is how many
+A field's `holds` is the number of its type, where 17 is the record or the enum its reference `holds` names. `lists` is how many
 lists it is in, `raw` how many bytes a type of 16 has, and `elsewhere` its number in another system, or -1.
 
 A kind or a relation without the reference `holds` has no bytes. Where that reference is unbound, nothing is said of them.
@@ -400,12 +400,12 @@ A kind or a relation without the reference `holds` has no bytes. Where that refe
 **Where nothing is given, this rule says it:**
 
 - A field with an `offset` of -1 lies at the next multiple of what its type aligns to, after the field before it. The first one lies
-  after the bits of a record whose fields may be unset. A number aligns to its size, a record and a choice to their `align`, and
+  after the bits of a record whose fields may be unset. A number aligns to its size, a record and an enum to their `align`, and
   anything else to 1.
-- A field that is a node of its own has no offset. One that holds a record or a choice with such fields is one without saying so.
+- A field that is a node of its own has no offset. One that holds a record or an enum with such fields is one without saying so.
 - A record with an `align` of 0 aligns to the most that a field in its bytes does, its body's items included, and one with a `size` of
   0 ends at the next multiple of that after its last field.
-- A choice with a `tag` of 0 has the first of `u8`, `i8`, `u16`, `i16`, `u32`, `i32` and `i64` that has every value. With a `size` of 0,
+- An enum with a `tag` of 0 has the first of `u8`, `i8`, `u16`, `i16`, `u32`, `i32` and `i64` that has every value. With a `size` of 0,
   its cases' fields start at the next multiple of the most it aligns to after the tag, and it ends at one after the largest of them.
 
 ### A node of another source
@@ -551,7 +551,7 @@ A reader bounds what it takes by the bytes there are.
 | `nothing` | a source with no node |
 | `small` | text, a record, bytes nothing is said of, and a reference that is bound, dangling and unbound |
 | `sealed` | the same source, compressed, with the hashes of its layouts in place of the shapes |
-| `records` | Supersource's own kinds, and records with a choice, a run of numbers, a grid, unset fields and fields that are nodes |
+| `records` | Supersource's own kinds, and records with an enum, a run of numbers, a grid, unset fields and fields that are nodes |
 | `many` | more nodes than one block takes, with an open node |
 | `large` | payloads in pieces, one of them twice |
 | `saved` | two saves after the first, and a file of another program |

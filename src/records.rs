@@ -4,7 +4,7 @@
 //! [`declare`] makes the shapes and the kinds that some nodes declare, and [`write`] makes the nodes that declare some shapes.
 
 use crate::change::{Made, between};
-use crate::kinds::shape::{Case, Choice, Field, Number, Record, Says, Shape, ShapeError, Type, check, size_of};
+use crate::kinds::shape::{Case, Enum, Field, Number, Record, Says, Shape, ShapeError, Type, check, size_of};
 use crate::kinds::{Kind, Kinds, Name, Of, Reads, Relation, facts};
 use crate::own::{self, Own};
 use crate::source::{Held, Refused};
@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 #[derive(Clone, Default)]
 pub struct Declared {
     pub kinds: Kinds,
-    /// Where the shape of each record and choice is in the list of those kinds, by its node.
+    /// Where the shape of each record and enum is in the list of those kinds, by its node.
     pub shapes: HashMap<Id, u32>,
 }
 
@@ -54,7 +54,7 @@ fn align_of(holds: &Type, shapes: &[Shape]) -> u64 {
         Type::Number(number) => number.size(),
         Type::Shape(at) => match shapes.get(*at as usize) {
             Some(Shape::Record(record)) => record.align.max(1) as u64,
-            Some(Shape::Choice(choice)) => choice.align.max(1) as u64,
+            Some(Shape::Enum(enum_)) => enum_.align.max(1) as u64,
             None => 1,
         },
         Type::List(item) => align_of(item, shapes),
@@ -69,15 +69,15 @@ fn smallest(values: impl Iterator<Item = i64> + Clone) -> Number {
     *all.iter().find(fits).unwrap_or(&Number::I64)
 }
 
-/// Lays a choice out: its tag, then room for the largest of its cases.
-fn lay_out_choice(choice: &mut Choice, shapes: &[Shape]) {
-    let records = || choice.cases.iter().filter_map(|case| case.record).map(|at| &shapes[at as usize]);
+/// Lays an enum out: its tag, then room for the largest of its cases.
+fn lay_out_enum(enum_: &mut Enum, shapes: &[Shape]) {
+    let records = || enum_.cases.iter().filter_map(|case| case.record).map(|at| &shapes[at as usize]);
     let align = records().map(|shape| if let Shape::Record(record) = shape { record.align as u64 } else { 1 }).max();
-    let most = align.unwrap_or(1).max(choice.tag.size());
+    let most = align.unwrap_or(1).max(enum_.tag.size());
     let largest = records().map(Shape::size).max().unwrap_or(0);
-    choice.room = if largest > 0 { choice.tag.size().next_multiple_of(most) } else { choice.tag.size() };
-    choice.size = choice.room.saturating_add(largest).checked_next_multiple_of(most).unwrap_or(u64::MAX);
-    choice.align = most as u8;
+    enum_.room = if largest > 0 { enum_.tag.size().next_multiple_of(most) } else { enum_.tag.size() };
+    enum_.size = enum_.room.saturating_add(largest).checked_next_multiple_of(most).unwrap_or(u64::MAX);
+    enum_.align = most as u8;
 }
 
 /// The shapes and the kinds that the nodes of a source declare, with each kind, field and case under the identity of its node. A
@@ -98,7 +98,7 @@ pub fn declare(source: &Source, libraries: &[&Declared]) -> Result<Declared, Vec
     let nodes: Vec<Id> = source.walk(source.root()).collect();
     reader.find_open(&nodes);
     for &id in &nodes {
-        if matches!(own::kind(source, id), own::RECORD | own::CHOICE) {
+        if matches!(own::kind(source, id), own::RECORD | own::ENUM) {
             reader.visit(id);
         }
     }
@@ -122,12 +122,12 @@ struct Declaring<'a> {
     into: Declared,
     /// The shapes of other sources that are named here, by the node that stands for each.
     outside: HashMap<Id, u32>,
-    /// Each record, choice and case with fields of this source, by its place in `order`.
+    /// Each record, enum and case with fields of this source, by its place in `order`.
     place: HashMap<Id, u32>,
     /// Each after those that lie in it.
     order: Vec<Id>,
     on_the_way: Vec<Id>,
-    /// The records and choices that have fields which are not in their bytes, so one of them lies in no other.
+    /// The records and enums that have fields which are not in their bytes, so one of them lies in no other.
     open: HashSet<Id>,
     /// The shape of a node that holds one value of a type, for the fields that are nodes of their own.
     alone: Vec<(Type, u32)>,
@@ -195,10 +195,10 @@ impl Declaring<'_> {
             return None;
         }
         match own::kind(self.source, target) {
-            own::RECORD | own::CHOICE => Some(target),
+            own::RECORD | own::ENUM => Some(target),
             own::ELSEWHERE => self.outside(id, target).then_some(target),
             _ => {
-                self.fault(id, format!("it holds {target}, which is no record and no choice"));
+                self.fault(id, format!("it holds {target}, which is no record and no enum"));
                 None
             }
         }
@@ -224,7 +224,7 @@ impl Declaring<'_> {
         true
     }
 
-    /// Puts a record or a choice in the order, after everything that lies flat in it.
+    /// Puts a record or an enum in the order, after everything that lies flat in it.
     fn visit(&mut self, id: Id) {
         if self.place.contains_key(&id) || self.outside.contains_key(&id) {
             return;
@@ -237,7 +237,7 @@ impl Declaring<'_> {
         }
         self.on_the_way.push(id);
         let mut holders = vec![id];
-        if own::kind(self.source, id) == own::CHOICE {
+        if own::kind(self.source, id) == own::ENUM {
             holders = own::children(self.source, id, own::CASE).collect();
         } else if let Some(first) = self.begins_with(id) {
             self.visit(first);
@@ -340,7 +340,7 @@ impl Declaring<'_> {
         let all = shapes.len() + self.order.len();
         for id in self.order.clone() {
             let shape = match own::kind(self.source, id) {
-                own::CHOICE => self.choice(id, &shapes),
+                own::ENUM => self.enum_of(id, &shapes),
                 _ => self.record(id, &shapes),
             };
             if let Err(why) = check(&shape, shapes.len(), &shapes, all) {
@@ -451,9 +451,9 @@ impl Declaring<'_> {
         Some(holds)
     }
 
-    fn choice(&mut self, id: Id, shapes: &[Shape]) -> Shape {
+    fn enum_of(&mut self, id: Id, shapes: &[Shape]) -> Shape {
         let bytes = self.bytes(id);
-        let mut choice = Choice {
+        let mut enum_ = Enum {
             identity: self.name(id),
             name: self.text(id, 24),
             tag: Number::U8,
@@ -463,8 +463,8 @@ impl Declaring<'_> {
             cases: Vec::new(),
         };
         if bytes.len() < 24 {
-            self.fault(id, "it has no room for what a choice says");
-            return Shape::Choice(choice);
+            self.fault(id, "it has no room for what an enum says");
+            return Shape::Enum(enum_);
         }
         for case in own::children(self.source, id, own::CASE) {
             let bytes = self.bytes(case);
@@ -472,31 +472,31 @@ impl Declaring<'_> {
                 self.fault(case, "it has no room for its value");
                 continue;
             };
-            choice.cases.push(Case {
+            enum_.cases.push(Case {
                 identity: self.name(case),
                 name: self.text(case, 8),
                 value: i64::from_le_bytes(value.try_into().unwrap()),
                 record: self.at(case),
             });
         }
-        let mut values: Vec<i64> = choice.cases.iter().map(|case| case.value).collect();
-        choice.tag = Number::from_code(bytes[17]).unwrap_or_else(|| smallest(values.iter().copied()));
+        let mut values: Vec<i64> = enum_.cases.iter().map(|case| case.value).collect();
+        enum_.tag = Number::from_code(bytes[17]).unwrap_or_else(|| smallest(values.iter().copied()));
         values.sort_unstable();
         if values.windows(2).any(|two| two[0] == two[1]) {
             self.fault(id, "two of its cases have one value");
         }
-        if values.iter().any(|&value| choice.tag.of_whole(value as i128).is_none()) {
-            self.fault(id, format!("a case has a value that {} has no place for", choice.tag.word()));
+        if values.iter().any(|&value| enum_.tag.of_whole(value as i128).is_none()) {
+            self.fault(id, format!("a case has a value that {} has no place for", enum_.tag.word()));
         }
-        lay_out_choice(&mut choice, shapes);
+        lay_out_enum(&mut enum_, shapes);
         let size = u64::from_le_bytes(bytes[..8].try_into().unwrap());
         if size > 0 {
-            (choice.size, choice.room) = (size, u64::from_le_bytes(bytes[8..16].try_into().unwrap()));
+            (enum_.size, enum_.room) = (size, u64::from_le_bytes(bytes[8..16].try_into().unwrap()));
         }
         if bytes[16] > 0 {
-            choice.align = bytes[16];
+            enum_.align = bytes[16];
         }
-        Shape::Choice(choice)
+        Shape::Enum(enum_)
     }
 
     /// How a payload without bytes reads.
@@ -511,7 +511,7 @@ impl Declaring<'_> {
     fn fields_apart(&mut self) {
         for id in self.order.clone() {
             let at = match self.into.shapes.get(&id) {
-                Some(&at) if own::kind(self.source, id) != own::CHOICE => at,
+                Some(&at) if own::kind(self.source, id) != own::ENUM => at,
                 _ => continue,
             };
             let fields: Vec<Field> = self.into.kinds.fields_apart(Reads::Shape(at)).into_iter().cloned().collect();
@@ -658,8 +658,8 @@ pub fn write(source: &mut Source, parent: Id, kinds: &Kinds) -> Result<Vec<Id>, 
     let shapes = kinds.shapes();
     let mut of_case = vec![false; shapes.len()];
     for shape in shapes {
-        if let Shape::Choice(choice) = shape {
-            choice.cases.iter().filter_map(|case| case.record).for_each(|at| of_case[at as usize] = true);
+        if let Shape::Enum(enum_) = shape {
+            enum_.cases.iter().filter_map(|case| case.record).for_each(|at| of_case[at as usize] = true);
         }
     }
     let mut nodes = vec![Id::NONE; shapes.len()];
@@ -675,24 +675,24 @@ pub fn write(source: &mut Source, parent: Id, kinds: &Kinds) -> Result<Vec<Id>, 
                 let payload = [&size.to_le_bytes()[..], &says, record.name.as_bytes()].concat();
                 source.add_last(parent, own.kind(own::RECORD), &payload)?
             }
-            Shape::Choice(choice) => {
-                let mut laid = choice.clone();
-                lay_out_choice(&mut laid, shapes);
-                let is_by_rule = (laid.size, laid.room) == (choice.size, choice.room);
-                let (size, room) = if is_by_rule { (0, 0) } else { (choice.size, choice.room) };
-                let align = if laid.align == choice.align { 0 } else { choice.align };
-                let tag = choice.tag as u8;
+            Shape::Enum(enum_) => {
+                let mut laid = enum_.clone();
+                lay_out_enum(&mut laid, shapes);
+                let is_by_rule = (laid.size, laid.room) == (enum_.size, enum_.room);
+                let (size, room) = if is_by_rule { (0, 0) } else { (enum_.size, enum_.room) };
+                let align = if laid.align == enum_.align { 0 } else { enum_.align };
+                let tag = enum_.tag as u8;
                 let says = [align, tag, 0, 0, 0, 0, 0, 0];
-                let payload = [&size.to_le_bytes()[..], &room.to_le_bytes(), &says, choice.name.as_bytes()].concat();
-                source.add_last(parent, own.kind(own::CHOICE), &payload)?
+                let payload = [&size.to_le_bytes()[..], &room.to_le_bytes(), &says, enum_.name.as_bytes()].concat();
+                source.add_last(parent, own.kind(own::ENUM), &payload)?
             }
         };
     }
     for (at, shape) in shapes.iter().enumerate().filter(|&(at, _)| !of_case[at]) {
         match shape {
             Shape::Record(record) => write_fields(source, &own, nodes[at], record, shapes, &nodes)?,
-            Shape::Choice(choice) => {
-                for case in &choice.cases {
+            Shape::Enum(enum_) => {
+                for case in &enum_.cases {
                     let payload = [&case.value.to_le_bytes()[..], case.name.as_bytes()].concat();
                     let node = source.add_last(nodes[at], own.kind(own::CASE), &payload)?;
                     if let Some(Shape::Record(record)) = case.record.map(|at| &shapes[at as usize]) {

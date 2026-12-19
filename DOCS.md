@@ -81,6 +81,16 @@ ids mean the same nodes.
 
 ## Kinds and records
 
+Three words say what is in a node:
+
+| | |
+|---|---|
+| **record** | what some bytes look like: fields, each with a name, a type and a place |
+| **enum** | one of some named cases, where a case may have fields of its own |
+| **kind** | what a node is. It points at the record or the enum that its payload is, and says a few things of the node |
+
+Two kinds may point at one record, so a size and a margin can both be a pair of numbers and stay two things.
+
 A kind is known by the source that declares it and its number there. The label is what it is called, and a rename changes the label
 alone. Every file says how the bytes of its kinds read, so a program that has never heard of a kind can print it, check it, compare it
 and merge it field by field.
@@ -93,7 +103,7 @@ the file, in memory, on a graphics card and in a FlatBuffers struct.
 | `i8` to `i64`, `u8` to `u64`, `f16`, `f32`, `f64`, `bool` | a number |
 | `raw` | some bytes of a fixed length, such as a hash |
 | a record | its fields, in place |
-| a choice | one of some cases, each with fields of its own if it needs them |
+| an enum | one of some cases, each with fields of its own if it needs them |
 | text, bytes, a list | in place of the record's end as its **body**, or as a node of its own |
 
 A field can say more: its usual, least and greatest value, its unit, a note, that it has to be there, that it is no longer used, that a
@@ -110,7 +120,7 @@ A source declares its records as nodes, with Supersource's own kinds:
 ```text
 library  n0
   ...
-  choice  {} "Binding"   @binding
+  enum  {} "Binding"   @binding
     case  {value 0} "paper"
     case  {value 1} "cloth"
       field  {holds u16} "threads"
@@ -188,7 +198,7 @@ doc  ""   n0
 | A payload is written | |
 |---|---|
 | a record | `{name value, name value}`, or a value alone where it has one field without a name |
-| a choice | the case, with its record after it: `cloth {threads 4}` |
+| an enum | the case, with its record after it: `cloth {threads 4}` |
 | several of one number in a field | `(3 4)`, and a run of `u8` as `0xff800040` |
 | a text | in double quotes with `\n`, `\"` and `\\` |
 | a list of records | its columns, `[id, x, flag]`, and a row for each, `\| 1, 1.5, true` |
@@ -292,8 +302,8 @@ text::cat(&shelf, root, Show::default(), &mut |line| println!("{line}"))?;
 | Module | Has |
 |---|---|
 | `source` | `Source`: the nodes, reading them, and the edits that are refused or made whole. `Incoming`: what points at each node |
-| `kinds` | `Kinds`: the kinds and relations of a source, their facts and their shapes, and a payload put from one shape into another |
-| `records` | the shapes that some nodes declare, the nodes that declare some shapes, and a source that takes up a changed declaration |
+| `kinds` | `Kinds`: the kinds and relations of a source with what each says, the records and enums they point at (`Shape` is either), and a payload put from one record into another |
+| `records` | the records, enums and kinds that some nodes declare, the nodes that declare them, and a source that takes up a changed declaration |
 | `file` | `File`: opening, saving, compacting, copies that hold some parts, and the files of other programs |
 | `change` | `Step` and `Change`, the step between two states, merging, grafting and files of changes |
 | `elsewhere` | dependencies and the nodes that stand for ones in other sources |
@@ -382,7 +392,7 @@ program read or wrote them. When the source has the state of one, that file is u
 
 ```text
 src/source/    the nodes in memory
-src/kinds/     kinds, shapes, and a payload put into another shape
+src/kinds/     kinds, records and enums, and a payload put into another record
 src/file/      blocks, the index, saving, copies
 src/change/    steps, comparing, merging, files of changes
 src/text/      a source as text

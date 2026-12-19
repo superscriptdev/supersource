@@ -18,7 +18,7 @@ impl Kinds {
         self.flat(from, to, head, &mut made)?;
         let body = |shape: &'_ Shape| match shape {
             Shape::Record(record) => record.fields.iter().position(|field| field.body),
-            Shape::Choice(_) => None,
+            Shape::Enum(_) => None,
         };
         let (Some(one), Some(two)) = (body(was), body(now)) else { return Some(made) };
         let (Shape::Record(was), Shape::Record(now)) = (was, now) else { return None };
@@ -47,7 +47,7 @@ impl Kinds {
     fn flat(&self, from: u32, to: u32, bytes: &[u8], into: &mut [u8]) -> Option<()> {
         match (&self.shapes[from as usize], &self.shapes[to as usize]) {
             (Shape::Record(was), Shape::Record(now)) => self.record(was, now, bytes, into),
-            (Shape::Choice(was), Shape::Choice(now)) => {
+            (Shape::Enum(was), Shape::Enum(now)) => {
                 let value = was.tag.whole(bytes.get(..was.tag.size() as usize)?)?;
                 let one = was.cases.iter().find(|case| case.value as i128 == value)?;
                 let same = |case: &&super::shape::Case| match (case.identity, one.identity) {

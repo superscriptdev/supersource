@@ -84,7 +84,7 @@ pub enum Type {
     Number(Number),
     /// That many bytes nothing is said of.
     Raw(u64),
-    /// A record or a choice in the list of shapes.
+    /// A record or an enum in the list of shapes.
     Shape(u32),
     Text,
     Bytes,
@@ -94,7 +94,7 @@ pub enum Type {
 #[derive(Clone, PartialEq, Debug)]
 pub enum Shape {
     Record(Record),
-    Choice(Choice),
+    Enum(Enum),
 }
 
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -177,7 +177,7 @@ pub struct Says {
 }
 
 #[derive(Clone, PartialEq, Debug)]
-pub struct Choice {
+pub struct Enum {
     pub identity: Option<Name>,
     pub name: String,
     pub tag: Number,
@@ -202,15 +202,15 @@ impl Shape {
     pub fn size(&self) -> u64 {
         match self {
             Shape::Record(record) => record.size,
-            Shape::Choice(choice) => choice.size,
+            Shape::Enum(enum_) => enum_.size,
         }
     }
 
-    /// Which record or choice it is, when it was declared as a node.
+    /// Which record or enum it is, when it was declared as a node.
     pub fn identity(&self) -> Option<Name> {
         match self {
             Shape::Record(record) => record.identity,
-            Shape::Choice(choice) => choice.identity,
+            Shape::Enum(enum_) => enum_.identity,
         }
     }
 
@@ -228,7 +228,7 @@ impl Shape {
                     }
                 }
             }
-            Shape::Choice(choice) => choice.cases.iter_mut().filter_map(|case| case.record.as_mut()).for_each(what),
+            Shape::Enum(enum_) => enum_.cases.iter_mut().filter_map(|case| case.record.as_mut()).for_each(what),
         }
     }
 
@@ -279,7 +279,7 @@ pub fn size_of(holds: &Type, shapes: &[Shape]) -> Option<u64> {
             };
             let goes_on = match shape {
                 Shape::Record(record) => goes_on(record),
-                Shape::Choice(choice) => choice.cases.iter().any(case_goes_on),
+                Shape::Enum(enum_) => enum_.cases.iter().any(case_goes_on),
             };
             (!goes_on).then(|| shape.size())
         }
@@ -364,19 +364,19 @@ pub(crate) fn check(shape: &Shape, at: usize, shapes: &[Shape], known: usize) ->
             }
             Ok(())
         }
-        Shape::Choice(choice) => {
-            if choice.tag.size() > choice.size || choice.room > choice.size {
-                return no(format!("choice `{}` takes more than its {} bytes", choice.name, choice.size));
+        Shape::Enum(enum_) => {
+            if enum_.tag.size() > enum_.size || enum_.room > enum_.size {
+                return no(format!("enum `{}` takes more than its {} bytes", enum_.name, enum_.size));
             }
-            for case in &choice.cases {
+            for case in &enum_.cases {
                 let Some(record) = case.record else { continue };
-                flat(&Type::Shape(record), &format!("case `{}` of `{}`", case.name, choice.name))?;
+                flat(&Type::Shape(record), &format!("case `{}` of `{}`", case.name, enum_.name))?;
                 let fits =
-                    |record: &Record| record.size <= choice.size - choice.room && !record.fields.iter().any(|field| field.body);
+                    |record: &Record| record.size <= enum_.size - enum_.room && !record.fields.iter().any(|field| field.body);
                 match &shapes[record as usize] {
                     Shape::Record(record) if fits(record) => {}
                     _ => {
-                        return no(format!("case `{}` of `{}` holds what doesn't fit there", case.name, choice.name));
+                        return no(format!("case `{}` of `{}` holds what doesn't fit there", case.name, enum_.name));
                     }
                 }
             }
@@ -404,13 +404,13 @@ pub(super) fn layout(shape: &Shape, layouts: &[Hash]) -> Hash {
                 w.u8(field.body as u8 | (field.says.normalised as u8) << 1);
             }
         }
-        Shape::Choice(choice) => {
+        Shape::Enum(enum_) => {
             w.u8(2);
-            w.u8(choice.tag as u8);
-            w.uvar(choice.size);
-            w.uvar(choice.room);
-            w.uvar(choice.cases.len() as u64);
-            for case in &choice.cases {
+            w.u8(enum_.tag as u8);
+            w.uvar(enum_.size);
+            w.uvar(enum_.room);
+            w.uvar(enum_.cases.len() as u64);
+            for case in &enum_.cases {
                 w.text(&case.name);
                 w.svar(case.value);
                 w.raw(&case.record.map_or(Hash::default(), |at| layouts[at as usize]).0);
@@ -487,16 +487,16 @@ impl ShapeWriter<'_> {
                 w.uvar(record.fields.len() as u64);
                 record.fields.iter().for_each(|field| self.field(w, field));
             }
-            Shape::Choice(choice) => {
+            Shape::Enum(enum_) => {
                 w.u8(2);
-                self.identity(w, choice.identity);
-                w.text(&choice.name);
-                w.u8(choice.tag as u8);
-                w.uvar(choice.size);
-                w.u8(choice.align);
-                w.uvar(choice.room);
-                w.uvar(choice.cases.len() as u64);
-                for case in &choice.cases {
+                self.identity(w, enum_.identity);
+                w.text(&enum_.name);
+                w.u8(enum_.tag as u8);
+                w.uvar(enum_.size);
+                w.u8(enum_.align);
+                w.uvar(enum_.room);
+                w.uvar(enum_.cases.len() as u64);
+                for case in &enum_.cases {
                     self.identity(w, case.identity);
                     w.text(&case.name);
                     w.svar(case.value);
@@ -593,22 +593,22 @@ pub(crate) fn read_shapes(r: &mut Reader, libraries: &[SourceId]) -> Read<Vec<Sh
             2 => {
                 let code = r.u8()?;
                 let Some(tag) = Number::from_code(code) else {
-                    return corrupt!("choice `{name}` has a tag of type {code}");
+                    return corrupt!("enum `{name}` has a tag of type {code}");
                 };
                 let (size, align, room) = (r.uvar()?, r.u8()?, r.uvar()?);
-                let cases = r.count(4, "a choice's cases")?;
-                let mut choice = Choice { identity, name, tag, size, align, room, cases: Vec::with_capacity(cases) };
+                let cases = r.count(4, "an enum's cases")?;
+                let mut enum_ = Enum { identity, name, tag, size, align, room, cases: Vec::with_capacity(cases) };
                 for _ in 0..cases {
                     let (identity, name, value) = (read_identity(r, libraries)?, r.text()?.to_string(), r.svar()?);
                     let record = match r.uvar()? {
                         0 => None,
                         at => Some(shape_at(at - 1)?),
                     };
-                    choice.cases.push(Case { identity, name, value, record });
+                    enum_.cases.push(Case { identity, name, value, record });
                 }
-                Shape::Choice(choice)
+                Shape::Enum(enum_)
             }
-            _ => return corrupt!("a shape is neither a record nor a choice but {what}"),
+            _ => return corrupt!("a shape is neither a record nor an enum but {what}"),
         };
         shapes.push(shape);
     }
@@ -709,7 +709,7 @@ mod tests {
     fn a_shape_comes_back_as_it_was_written() {
         let library = SourceId([7; 16]);
         let name = |number| Some(Name { library, number });
-        let choice = Shape::Choice(Choice {
+        let enum_ = Shape::Enum(Enum {
             identity: name(4),
             name: "Fill".into(),
             tag: Number::U8,
@@ -744,7 +744,7 @@ mod tests {
             align: 4,
             fields: vec![wide, Field::new("fill", Type::Shape(1), 4), list, Field::new("title", Type::Text, 0), children],
         });
-        let shapes = vec![point(), choice, record];
+        let shapes = vec![point(), enum_, record];
         for (at, shape) in shapes.iter().enumerate() {
             check(shape, at, &shapes, shapes.len()).unwrap();
         }

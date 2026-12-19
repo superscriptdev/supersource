@@ -80,7 +80,7 @@ library  n0
     --holds--> @room
 ```
 
-A field holds `i8` to `f64`, `bool`, `text`, `bytes`, `raw` with how many bytes, or `record` with `--holds-->` to a record or a choice.
+A field holds `i8` to `f64`, `bool`, `text`, `bytes`, `raw` with how many bytes, or `record` with `--holds-->` to a record or an enum.
 `lists 1` makes it a list. A text or a list that is not the `body` is a node of its own, whose kind has the field's name. DOCS.md,
 "Kinds and records", has the rest.
 

@@ -240,7 +240,7 @@ fn declarations_by_chance_are_read_or_refused() {
 
 const BOOKS: &str = r#"library  n0
   ...
-  choice  {} "Binding"   @binding
+  enum  {} "Binding"   @binding
     case  {value 0} "paper"
     case  {value 1} "cloth"
       field  {holds u16} "threads"

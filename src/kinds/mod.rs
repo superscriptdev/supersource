@@ -203,13 +203,13 @@ impl Kinds {
         }
     }
 
-    /// The fields of a kind's record that are nodes of their own, each of the kind that is the field. Those of a choice are the ones
+    /// The fields of a kind's record that are nodes of their own, each of the kind that is the field. Those of an enum are the ones
     /// of its cases.
     pub fn fields_apart(&self, reads: Reads) -> Vec<&Field> {
         let Reads::Shape(at) = reads else { return Vec::new() };
         let records: Vec<u32> = match &self.shapes[at as usize] {
             Shape::Record(_) => vec![at],
-            Shape::Choice(choice) => choice.cases.iter().filter_map(|case| case.record).collect(),
+            Shape::Enum(enum_) => enum_.cases.iter().filter_map(|case| case.record).collect(),
         };
         let mut fields = Vec::new();
         for at in records {

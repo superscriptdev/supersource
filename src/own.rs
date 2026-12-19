@@ -1,7 +1,7 @@
 //! The kinds that are Supersource's own: what a source declares records with, and how it names things in other sources.
 //! `FORMAT.md`, "Supersource's own kinds", lists them with their fields.
 
-use crate::kinds::shape::{Case, Choice, Field, Number, Record, Shape, Type};
+use crate::kinds::shape::{Case, Enum, Field, Number, Record, Shape, Type};
 use crate::kinds::{Adopted, Kind, Kinds, Name, Reads, Relation, facts};
 use crate::{Id, Source, SourceId};
 
@@ -9,7 +9,7 @@ use crate::{Id, Source, SourceId};
 pub const LIBRARY: SourceId = SourceId(*b"Supersource kind");
 
 pub const RECORD: u64 = 1;
-pub const CHOICE: u64 = 2;
+pub const ENUM: u64 = 2;
 pub const FIELD: u64 = 3;
 pub const CASE: u64 = 4;
 pub const KIND: u64 = 5;
@@ -22,7 +22,7 @@ pub const GREATEST: u64 = 11;
 pub const DEPENDENCY: u64 = 12;
 pub const ELSEWHERE: u64 = 13;
 
-/// From a field, a kind or a relation to the record or the choice that it holds, and from a record to one whose fields it begins
+/// From a field, a kind or a relation to the record or the enum that it holds, and from a record to one whose fields it begins
 /// with. One that may leave any field unset, over the fields of another, is a change of that one.
 pub const HOLDS: u64 = 1;
 /// From a grid's field to the fields that say how long its sides are, the rows first.
@@ -54,17 +54,16 @@ pub fn kinds() -> Kinds {
     let codes = Number::ALL.iter().map(|one| (one.word(), *one as i64));
     let others = [("raw", RAW), ("record", SHAPE), ("text", TEXT), ("bytes", BYTES)].map(|(word, code)| (word, code as i64));
     let cases = codes.chain(others).map(|(word, value)| Case { identity: None, name: word.into(), value, record: None });
-    let holds =
-        Choice { identity: None, name: "Holds".into(), tag: Number::U8, size: 1, align: 1, room: 1, cases: cases.collect() };
+    let holds = Enum { identity: None, name: "Holds".into(), tag: Number::U8, size: 1, align: 1, room: 1, cases: cases.collect() };
     let record = |name: &str, size: u64, align: u8, fields: Vec<Field>| {
         Shape::Record(Record { name: name.into(), size, align, fields, ..Record::default() })
     };
     let whole = Number::ALL.iter().filter(|one| one.of_whole(0).is_some() && **one != Number::Bool);
     let cases = [("smallest", 0)].into_iter().chain(whole.map(|one| (one.word(), *one as i64)));
     let cases = cases.map(|(word, value)| Case { identity: None, name: word.into(), value, record: None });
-    let tag = Choice { name: "Tag".into(), cases: cases.collect(), ..holds.clone() };
-    let holds = kinds.add_shape(Shape::Choice(holds)).unwrap();
-    let tag = kinds.add_shape(Shape::Choice(tag)).unwrap();
+    let tag = Enum { name: "Tag".into(), cases: cases.collect(), ..holds.clone() };
+    let holds = kinds.add_shape(Shape::Enum(holds)).unwrap();
+    let tag = kinds.add_shape(Shape::Enum(tag)).unwrap();
     let mut add = |shape: Shape| Reads::Shape(kinds.add_shape(shape).unwrap());
 
     let of_record = add(record(
@@ -79,8 +78,8 @@ pub fn kinds() -> Kinds {
             text(),
         ],
     ));
-    let of_choice = add(record(
-        "Choice",
+    let of_enum = add(record(
+        "Enum",
         24,
         8,
         vec![
@@ -125,7 +124,7 @@ pub fn kinds() -> Kinds {
     let about = facts::ABOUT | facts::ONE;
     for (number, label, facts, reads) in [
         (RECORD, "record", facts::ORDERED, of_record),
-        (CHOICE, "choice", facts::ORDERED, of_choice),
+        (ENUM, "enum", facts::ORDERED, of_enum),
         (FIELD, "field", 0, of_field),
         (CASE, "case", facts::ORDERED, of_case),
         (KIND, "kind", 0, of_kind),

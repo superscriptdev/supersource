@@ -218,7 +218,7 @@ pub(super) fn head_size(kinds: &Kinds, reads: Reads) -> u64 {
 fn body_of(shape: &Shape) -> Option<&Field> {
     match shape {
         Shape::Record(record) => record.fields.iter().find(|field| field.body),
-        Shape::Choice(_) => None,
+        Shape::Enum(_) => None,
     }
 }
 
@@ -355,10 +355,10 @@ impl Printer<'_> {
                 }
                 out.push('}');
             }
-            Shape::Choice(choice) => {
-                let value = choice.tag.whole(&bytes[..choice.tag.size() as usize])?;
-                let case = choice.cases.iter().find(|case| case.value as i128 == value)?;
-                let is_alone = choice.cases.iter().filter(|other| other.name == case.name).count() == 1;
+            Shape::Enum(enum_) => {
+                let value = enum_.tag.whole(&bytes[..enum_.tag.size() as usize])?;
+                let case = enum_.cases.iter().find(|case| case.value as i128 == value)?;
+                let is_alone = enum_.cases.iter().filter(|other| other.name == case.name).count() == 1;
                 if is_alone && !case.name.is_empty() {
                     name(out, &case.name)
                 } else {
@@ -367,7 +367,7 @@ impl Printer<'_> {
                 if let Some(of_case) = case.record {
                     let shape = &shapes[of_case as usize];
                     out.push(' ');
-                    self.shape(out, shape, &bytes[choice.room as usize..][..shape.size() as usize])?;
+                    self.shape(out, shape, &bytes[enum_.room as usize..][..shape.size() as usize])?;
                 }
             }
         }
@@ -527,7 +527,7 @@ impl Reading<'_> {
         Ok(())
     }
 
-    /// What the bytes of a shape are where nothing is said: the usual value of each field, and the first case of a choice that has
+    /// What the bytes of a shape are where nothing is said: the usual value of each field, and the first case of an enum that has
     /// none for zero.
     fn usual(&self, shape: &Shape) -> Vec<u8> {
         let mut bytes = vec![0; shape.size() as usize];
@@ -545,8 +545,8 @@ impl Reading<'_> {
                     }
                 }
             }
-            Shape::Choice(choice) if !choice.cases.iter().any(|case| case.value == 0) => {
-                if let Some(value) = choice.cases.first().and_then(|case| choice.tag.of_whole(case.value as i128)) {
+            Shape::Enum(enum_) if !enum_.cases.iter().any(|case| case.value == 0) => {
+                if let Some(value) = enum_.cases.first().and_then(|case| enum_.tag.of_whole(case.value as i128)) {
                     bytes[..value.len()].copy_from_slice(&value);
                 }
             }
@@ -583,24 +583,24 @@ impl Reading<'_> {
                 }
                 Ok(())
             }
-            Shape::Choice(choice) => {
+            Shape::Enum(enum_) => {
                 let start = line.clone();
                 let case = match line.name() {
-                    Some(name) => choice.cases.iter().find(|case| case.name == name),
+                    Some(name) => enum_.cases.iter().find(|case| case.name == name),
                     None => {
                         let value: Option<i64> = line.number().parse().ok();
-                        choice.cases.iter().find(|case| Some(case.value) == value)
+                        enum_.cases.iter().find(|case| Some(case.value) == value)
                     }
                 };
                 let case = case.ok_or_else(|| {
-                    let names: Vec<&str> = choice.cases.iter().map(|case| case.name.as_str()).collect();
+                    let names: Vec<&str> = enum_.cases.iter().map(|case| case.name.as_str()).collect();
                     format!("it is one of {}, and here is {}", names.join(", "), start.here())
                 })?;
                 into.fill(0);
-                let value = choice.tag.of_whole(case.value as i128).ok_or("its value has no place in its choice")?;
+                let value = enum_.tag.of_whole(case.value as i128).ok_or("its value has no place in its enum")?;
                 into[..value.len()].copy_from_slice(&value);
                 let Some(of_case) = case.record.map(|at| &shapes[at as usize]) else { return Ok(()) };
-                let into = &mut into[choice.room as usize..][..of_case.size() as usize];
+                let into = &mut into[enum_.room as usize..][..of_case.size() as usize];
                 into.copy_from_slice(&self.usual(of_case));
                 self.shape(of_case, line, into)
             }
