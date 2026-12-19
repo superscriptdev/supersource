@@ -11,12 +11,13 @@ mod index;
 mod store;
 
 use crate::bytes::{Corrupt, deflate::deflate};
-use crate::kinds::{Kind, Kinds, Relation};
+use crate::kinds::Kinds;
 use crate::source::{Held, Lost, NO_ROW, Payload, Piece, Refused, Source, Unread};
 use crate::{Hash, Id};
 use cut::Cut;
-pub use index::{Entry, Part, Top};
-use index::{Head, Slot};
+pub use index::{Entry, MAJOR, MINOR, Part, Top};
+use index::{Head, Named, Slot};
+pub(crate) use index::{read_kinds, write_kinds};
 use std::collections::HashMap;
 use std::fmt;
 use std::io::{Seek, SeekFrom, Write};
@@ -494,7 +495,8 @@ fn write_to(source: &Source, how: How, out: &mut Out, old: Option<&File>) -> Res
         }
     }
 
-    let kinds = index::write_kinds(&source.kinds, how.described);
+    let named = Named::by(&entries, &source.kinds);
+    let kinds = index::write_kinds_as(&source.kinds, &named, how.described);
     let place = |out: &mut Out, bytes: &[u8]| -> Result<Place, Failed> {
         let hash = Hash::of(bytes);
         match held.get(&hash) {
@@ -504,7 +506,7 @@ fn write_to(source: &Source, how: How, out: &mut Out, old: Option<&File>) -> Res
     };
     let kinds = place(out, &kinds)?;
     let mut pages = Vec::new();
-    for page in index::write_pages(&entries) {
+    for page in index::write_pages(&entries, &named) {
         pages.push(place(out, &page)?);
     }
     let head = Head {
@@ -512,7 +514,7 @@ fn write_to(source: &Source, how: How, out: &mut Out, old: Option<&File>) -> Res
         root: source.root,
         next: source.next,
         described: how.described,
-        state: state_of(source.id, source.root, &source.kinds, &entries),
+        state: state_of(source, &named, &entries),
         kinds,
         pages,
         others: old.map(|old| old.head.others.clone()).unwrap_or_default(),
@@ -560,26 +562,18 @@ fn pieces_in(source: &Source, cut: &Cut, block_of: &[u32]) -> Vec<Vec<Piece>> {
 }
 
 /// The hash that names one exact state of a source, from its index alone (`FORMAT.md`, "What a state's hash is").
-fn state_of(id: crate::SourceId, root: Id, kinds: &Kinds, entries: &[Entry]) -> Hash {
+fn state_of(source: &Source, named: &Named, entries: &[Entry]) -> Hash {
     let mut w = crate::bytes::Writer::new();
     w.raw(b"supersource state 1");
-    w.raw(&id.0);
-    w.svar(root.as_signed());
-    let (mut of_kinds, mut relations) = (vec![false; kinds.kinds().len()], vec![false; kinds.relations().len()]);
-    for entry in entries {
-        if let Some(part) = &entry.part {
-            w.raw(&entry.place.hash.0);
-            part.kinds.iter().for_each(|&Kind(at)| of_kinds[at as usize] = true);
-            part.relations.iter().for_each(|&Relation(at)| relations[at as usize] = true);
-        }
-    }
-    for (list, used) in [(kinds.kinds(), of_kinds), (kinds.relations(), relations)] {
-        let mut used: Vec<_> = list.iter().zip(used).filter(|&(_, used)| used).map(|(about, _)| about).collect();
-        used.sort_unstable_by_key(|about| about.name);
-        for about in used {
+    w.raw(&source.id.0);
+    w.svar(source.root.as_signed());
+    entries.iter().filter(|entry| entry.part.is_some()).for_each(|entry| w.raw(&entry.place.hash.0));
+    for mut list in [named.kinds(&source.kinds).collect::<Vec<_>>(), named.relations(&source.kinds).collect()] {
+        list.sort_unstable_by_key(|about| about.name);
+        for about in list {
             w.raw(&about.name.library.0);
             w.u64(about.name.number);
-            w.raw(&kinds.layout(about).0);
+            w.raw(&source.kinds.layout(about).0);
         }
     }
     Hash::of(&w.bytes)
@@ -601,7 +595,7 @@ pub fn write(source: &Source, how: How) -> Result<Vec<u8>, Failed> {
 }
 
 fn write_whole(source: &Source, how: How, to: &mut dyn Write) -> Result<Slot, Failed> {
-    if source.unread.blocks.contains(&true) {
+    if source.is_partly_read() {
         return Err(Refused("parts of the source are not read yet".into()).into());
     }
     let mut out = Out { to, at: index::HEADER as u64, compression: how.compression };
@@ -642,6 +636,7 @@ mod tests {
     use crate::SourceId;
     use crate::chance::Chance;
     use crate::kinds::shape::{Case, Choice, Field, Number, Record, Shape, Type};
+    use crate::kinds::{Kind, Relation};
     use crate::kinds::{Name, Reads};
 
     /// A source with a little of everything a file can hold.

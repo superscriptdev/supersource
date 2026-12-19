@@ -31,8 +31,12 @@ fn a_source_comes_back_from_its_file() {
                 assert_eq!(back.next_id(), source.next_id());
                 if described >= Described::Shapes {
                     assert!(file::write(&back, How { described, compression }).unwrap() == bytes);
-                    assert_eq!(back.kinds.kind(PLACE), source.kinds.kind(PLACE));
-                    assert_eq!(back.kinds.shapes(), source.kinds.shapes());
+                    // The kinds its nodes have are there with all that is said of them, and no others.
+                    for about in back.kinds.kinds() {
+                        let mine = source.kinds.find(about.name).unwrap();
+                        assert!(source.of_kind(mine).next().is_some());
+                        assert!(source.kinds.same(source.kinds.kind(mine), &back.kinds, about));
+                    }
                 }
             }
         }

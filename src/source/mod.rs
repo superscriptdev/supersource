@@ -12,7 +12,7 @@ mod ids;
 pub mod incoming;
 mod large;
 
-use crate::kinds::{Kind, Kinds, Relation};
+use crate::kinds::{Kind, Kinds, Of, Reads, Relation};
 use crate::{Id, SourceId};
 use column::Column;
 use ids::Ids;
@@ -103,6 +103,56 @@ impl Payload<'_> {
         match self {
             Payload::Small(bytes) => Ok(bytes.to_vec()),
             Payload::Large(large) => large.read(0, large.len()),
+        }
+    }
+
+    /// The payload on its own, to keep or to put into another source.
+    pub fn own(&self) -> Content {
+        match *self {
+            Payload::Small(bytes) => Content::Small(bytes.into()),
+            Payload::Large(large) => Content::Large(large.clone()),
+        }
+    }
+}
+
+/// Two payloads are the same when their bytes are. Large ones are told apart by the hashes of their pieces.
+impl PartialEq for Payload<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Payload::Small(one), Payload::Small(two)) => one == two,
+            (Payload::Large(one), Payload::Large(two)) => one == two,
+            _ => false,
+        }
+    }
+}
+
+/// A payload that lies in no source. A large one shares its pieces with the source it came from.
+#[derive(Clone, PartialEq)]
+pub enum Content {
+    Small(Box<[u8]>),
+    Large(Large),
+}
+
+impl Content {
+    pub fn payload(&self) -> Payload<'_> {
+        match self {
+            Content::Small(bytes) => Payload::Small(bytes),
+            Content::Large(large) => Payload::Large(large),
+        }
+    }
+}
+
+impl From<&[u8]> for Content {
+    fn from(bytes: &[u8]) -> Self {
+        if bytes.len() > LARGE { Content::Large(Large::of(bytes)) } else { Content::Small(bytes.into()) }
+    }
+}
+
+impl fmt::Debug for Content {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Content::Small(bytes) if bytes.len() <= 64 => f.write_str(&crate::hex(bytes)),
+            _ => write!(f, "{} bytes", self.payload().len()),
         }
     }
 }
@@ -362,21 +412,57 @@ impl Source {
     /// The same, to change. Every node of the kind counts as changed.
     pub fn column_mut(&mut self, kind: Kind) -> Option<(usize, &mut [u8])> {
         self.columns.get(kind.0 as usize)?.all()?;
-        self.clock += 1;
-        for at in 0..self.columns[kind.0 as usize].rows.len() {
-            let mut row = self.columns[kind.0 as usize].rows[at];
-            while row != NO_ROW && self.changed[row as usize] != self.clock {
-                self.changed[row as usize] = self.clock;
-                row = self.rows[row as usize].parent;
+        self.touch_kind(kind);
+        self.columns[kind.0 as usize].all_mut()
+    }
+
+    /// Says something else of a kind or a relation. Its nodes count as changed, since their bytes read in another way.
+    pub fn say(&mut self, of: Of, label: &str, facts: u16, reads: Reads) {
+        match of {
+            Of::Kind(kind) => {
+                self.kinds.rename(kind, label);
+                self.kinds.describe(kind, facts, reads);
+                self.touch_kind(kind);
+            }
+            Of::Relation(relation) => {
+                self.kinds.rename_relation(relation, label);
+                self.kinds.describe_relation(relation, reads);
+                self.clock += 1;
             }
         }
-        self.columns[kind.0 as usize].all_mut()
+    }
+
+    /// Where a node comes among the children of its parent.
+    pub fn place_of(&self, id: Id) -> Option<usize> {
+        let row = self.row(id);
+        let parent = self.here(id)?.parent;
+        if parent == NO_ROW { None } else { self.child_rows(parent).iter().position(|&one| one == row) }
     }
 
     /// A number that rises when the node or anything under it changes, so what was made from it is fresh while the number is
     /// the same. It is for this run of the program.
     pub fn changed(&self, id: Id) -> u32 {
         self.changed.get(self.row(id) as usize).copied().unwrap_or(0)
+    }
+
+    /// Every node that is here, in no order.
+    pub fn ids(&self) -> impl Iterator<Item = Id> + '_ {
+        self.ids.iter().copied().filter(|id| id.is_some())
+    }
+
+    /// The kinds that a node here has, and the relations that a reference has.
+    pub fn used(&self) -> (impl Iterator<Item = Kind> + '_, impl Iterator<Item = Relation> + '_) {
+        let mut relations = vec![false; self.kinds.relations().len()];
+        for row in (0..self.rows.len() as u32).filter(|&row| self.ids[row as usize].is_some()) {
+            self.link_run(row).iter().for_each(|link| relations[link.relation.0 as usize] = true);
+        }
+        let kinds = (0..self.kinds.kinds().len() as u16).map(Kind).filter(|&kind| self.of_kind(kind).next().is_some());
+        (kinds, (0..relations.len() as u16).filter(move |&at| relations[at as usize]).map(Relation))
+    }
+
+    /// Whether parts of the file it came from are not read yet.
+    pub fn is_partly_read(&self) -> bool {
+        self.unread.blocks.contains(&true)
     }
 
     /// A node and everything under it, each before its children.
@@ -416,6 +502,11 @@ impl Source {
 
     /// Adds a node with an id of the caller's, which no node here has. A parent of none makes it the root.
     pub fn add_as(&mut self, id: Id, parent: Id, place: usize, kind: Kind, payload: &[u8]) -> Result<Id, Refused> {
+        self.add_content(id, parent, place, kind, Payload::Small(payload))
+    }
+
+    /// The same, with a payload that may be in pieces.
+    pub fn add_content(&mut self, id: Id, parent: Id, place: usize, kind: Kind, payload: Payload) -> Result<Id, Refused> {
         if id.number() > Id::MOST {
             refuse!("the source has given out every id there is");
         }
@@ -497,10 +588,14 @@ impl Source {
     }
 
     pub fn set_payload(&mut self, id: Id, payload: &[u8]) -> Result<(), Refused> {
+        self.set_content(id, Payload::Small(payload))
+    }
+
+    /// The same, with a payload that may be in pieces.
+    pub fn set_content(&mut self, id: Id, payload: Payload) -> Result<(), Refused> {
         let row = self.to_edit(id)?;
         let Row { kind, slot, flags, .. } = self.rows[row as usize];
-        if payload.len() > LARGE {
-            let large = Large::of(payload);
+        if let Some(large) = in_pieces(payload) {
             if flags & flag::LARGE != 0 {
                 let at = self.large_at(&self.rows[row as usize]);
                 self.large[at] = large;
@@ -509,13 +604,13 @@ impl Source {
                 self.columns[kind.0 as usize].set(slot, &at).map_err(|_| full())?;
                 self.rows[row as usize].flags |= flag::LARGE;
             }
-        } else {
+        } else if let Payload::Small(bytes) = payload {
             if flags & flag::LARGE != 0 {
                 let at = self.large_at(&self.rows[row as usize]);
                 self.large[at] = Large::default();
                 self.rows[row as usize].flags &= !flag::LARGE;
             }
-            self.columns[kind.0 as usize].set(slot, payload).map_err(|_| full())?;
+            self.columns[kind.0 as usize].set(slot, bytes).map_err(|_| full())?;
         }
         self.touch(row);
         Ok(())
@@ -598,6 +693,17 @@ impl Source {
         }
     }
 
+    fn touch_kind(&mut self, kind: Kind) {
+        self.clock += 1;
+        for at in 0..self.columns.get(kind.0 as usize).map_or(0, |column| column.rows.len()) {
+            let mut row = self.columns[kind.0 as usize].rows[at];
+            while row != NO_ROW && self.changed[row as usize] != self.clock {
+                self.changed[row as usize] = self.clock;
+                row = self.rows[row as usize].parent;
+            }
+        }
+    }
+
     fn column_of(&mut self, kind: Kind) -> &mut Column {
         let at = kind.0 as usize;
         assert!(at < self.kinds.kinds().len(), "the source has no kind {at}");
@@ -622,16 +728,19 @@ impl Source {
     }
 
     /// A row for a node with no children and no references yet.
-    fn put(&mut self, id: Id, kind: Kind, parent: u32, payload: &[u8]) -> Result<u32, Refused> {
+    fn put(&mut self, id: Id, kind: Kind, parent: u32, payload: Payload) -> Result<u32, Refused> {
         let row = self.new_row(id, kind, parent)?;
-        let (value, flags);
-        let value = if payload.len() > LARGE {
-            flags = flag::LIVE | flag::LARGE;
-            value = self.keep_large(Large::of(payload));
-            &value
-        } else {
-            flags = flag::LIVE;
-            payload
+        let (place, flags);
+        let value = match payload {
+            Payload::Small(bytes) if bytes.len() <= LARGE => {
+                flags = flag::LIVE;
+                bytes
+            }
+            _ => {
+                flags = flag::LIVE | flag::LARGE;
+                place = self.keep_large(in_pieces(payload).unwrap());
+                &place
+            }
         };
         let slot = self.column_of(kind).add(row, value).map_err(|_| full())?;
         (self.rows[row as usize].slot, self.rows[row as usize].flags) = (slot, flags);
@@ -798,7 +907,7 @@ impl Source {
     /// Puts the tables in the order of the source, without the room that edits left. The values of a kind are then one run,
     /// in the order its nodes come in the source. No id changes.
     pub fn tidy(&mut self) -> Result<(), Refused> {
-        if self.unread.blocks.contains(&true) {
+        if self.is_partly_read() {
             refuse!("parts of the source are not read yet");
         }
         let mut new = Source::new(self.id);
@@ -828,6 +937,15 @@ impl Source {
         }
         *self = new;
         Ok(())
+    }
+}
+
+/// A payload as pieces, when it is long enough to lie in them.
+fn in_pieces(payload: Payload) -> Option<Large> {
+    match payload {
+        Payload::Small(bytes) if bytes.len() > LARGE => Some(Large::of(bytes)),
+        Payload::Small(_) => None,
+        Payload::Large(large) => Some(large.clone()),
     }
 }
 

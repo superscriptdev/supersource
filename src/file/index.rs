@@ -4,7 +4,7 @@ use super::Described;
 use super::cut::ends;
 use super::store::Place;
 use crate::bytes::{Read, Reader, Writer};
-use crate::kinds::shape::{Shape, ShapeWriter, Type, read_shapes};
+use crate::kinds::shape::{Shape, ShapeWriter, reached, read_shapes};
 use crate::kinds::{About, Kind, Kinds, Name, Reads, Relation, facts};
 use crate::{Hash, Id, SourceId, corrupt};
 
@@ -132,6 +132,45 @@ impl Head {
     }
 }
 
+/// The kinds and relations a file names: those that a node or a reference of the source has. Each of the source's is at a place in
+/// the file's list, or at none.
+pub struct Named {
+    kinds: Vec<Option<u16>>,
+    relations: Vec<Option<u16>>,
+}
+
+impl Named {
+    pub fn by(entries: &[Entry], kinds: &Kinds) -> Named {
+        let (mut of_kinds, mut relations) = (vec![false; kinds.kinds().len()], vec![false; kinds.relations().len()]);
+        for part in entries.iter().filter_map(|entry| entry.part.as_ref()) {
+            part.kinds.iter().for_each(|&Kind(at)| of_kinds[at as usize] = true);
+            part.relations.iter().for_each(|&Relation(at)| relations[at as usize] = true);
+        }
+        Named { kinds: placed(&of_kinds), relations: placed(&relations) }
+    }
+
+    pub fn all(kinds: &Kinds) -> Named {
+        Named { kinds: placed(&vec![true; kinds.kinds().len()]), relations: placed(&vec![true; kinds.relations().len()]) }
+    }
+
+    pub fn kinds<'a>(&'a self, kinds: &'a Kinds) -> impl Iterator<Item = &'a About> {
+        kinds.kinds().iter().zip(&self.kinds).filter(|(_, at)| at.is_some()).map(|(about, _)| about)
+    }
+
+    pub fn relations<'a>(&'a self, kinds: &'a Kinds) -> impl Iterator<Item = &'a About> {
+        kinds.relations().iter().zip(&self.relations).filter(|(_, at)| at.is_some()).map(|(about, _)| about)
+    }
+
+    fn kind(&self, kind: Kind) -> u16 {
+        self.kinds[kind.0 as usize].unwrap()
+    }
+}
+
+fn placed(used: &[bool]) -> Vec<Option<u16>> {
+    let mut places = 0..;
+    used.iter().map(|&used| if used { places.next() } else { None }).collect()
+}
+
 /// One block as the index has it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
@@ -160,7 +199,7 @@ pub struct Top {
 }
 
 impl Entry {
-    fn write(&self, w: &mut Writer) {
+    fn write(&self, w: &mut Writer, named: &Named) {
         self.place.write(w);
         let Some(part) = &self.part else {
             return w.u8(1);
@@ -172,7 +211,7 @@ impl Entry {
         for top in &part.tops {
             w.svar(top.id.number().wrapping_sub(before) as i64);
             before = top.id.number();
-            w.uvar(top.kind.0 as u64);
+            w.uvar(named.kind(top.kind) as u64);
             w.uvar(top.weight);
             w.u8(top.label.is_some() as u8);
             if let Some(label) = &top.label {
@@ -180,8 +219,8 @@ impl Entry {
             }
         }
         w.uvar(part.nodes);
-        rising(w, part.kinds.iter().map(|kind| kind.0));
-        rising(w, part.relations.iter().map(|relation| relation.0));
+        rising(w, part.kinds.iter().map(|&kind| named.kind(kind)));
+        rising(w, part.relations.iter().map(|relation| named.relations[relation.0 as usize].unwrap()));
         w.uvar(part.runs.len() as u64);
         let mut before = 0;
         for &(start, end) in &part.runs {
@@ -270,7 +309,7 @@ fn read_rising(r: &mut Reader, all: usize, what: &str) -> Read<Vec<u16>> {
 }
 
 /// The entries as the bytes of pages.
-pub fn write_pages(entries: &[Entry]) -> Vec<Vec<u8>> {
+pub fn write_pages(entries: &[Entry], named: &Named) -> Vec<Vec<u8>> {
     let mut pages = Vec::new();
     let (mut body, mut count) = (Writer::new(), 0);
     let finish = |body: &mut Writer, count: &mut u64| {
@@ -287,7 +326,7 @@ pub fn write_pages(entries: &[Entry]) -> Vec<Vec<u8>> {
         {
             pages.push(finish(&mut body, &mut count));
         }
-        entry.write(&mut body);
+        entry.write(&mut body, named);
         count += 1;
     }
     if count > 0 {
@@ -313,15 +352,15 @@ pub fn read_page(bytes: &[u8], kinds: &Kinds, into: &mut Vec<Entry>) -> Read<()>
 // ---- the kinds ----------------------------------------------------------------------------------------------
 
 /// Every library the kinds name, in the order they are first named.
-fn libraries(kinds: &Kinds) -> Vec<SourceId> {
+fn libraries(kinds: &Kinds, of_kinds: &[&About], shapes: &[bool]) -> Vec<SourceId> {
     let mut libraries = Vec::new();
     let mut named = |name: Name| {
         if !libraries.contains(&name.library) {
             libraries.push(name.library);
         }
     };
-    kinds.kinds().iter().chain(kinds.relations()).for_each(|about| named(about.name));
-    for shape in kinds.shapes() {
+    of_kinds.iter().for_each(|about| named(about.name));
+    for (shape, _) in kinds.shapes().iter().zip(shapes).filter(|&(_, &used)| used) {
         match shape {
             Shape::Record(record) => {
                 record.identity.into_iter().chain(record.fields.iter().filter_map(|field| field.identity)).for_each(&mut named)
@@ -334,8 +373,26 @@ fn libraries(kinds: &Kinds) -> Vec<SourceId> {
     libraries
 }
 
-pub fn write_kinds(kinds: &Kinds, described: Described) -> Vec<u8> {
-    let libraries = libraries(kinds);
+pub fn write_kinds_as(kinds: &Kinds, named: &Named, described: Described) -> Vec<u8> {
+    let of_kinds: Vec<&About> = named.kinds(kinds).collect();
+    let relations: Vec<&About> = named.relations(kinds).collect();
+    let both = [&of_kinds[..], &relations[..]].concat();
+    // A kind says the hash of its layout where a reader can have its shape from elsewhere.
+    let by_hash = |about: &About| match described {
+        Described::Sealed => true,
+        Described::ByReference => kinds.pins.contains_key(&about.name.library),
+        Described::Shapes | Described::Everything => false,
+    };
+    // The shapes that kinds written with one reach, in the order they have.
+    let mut used = vec![false; kinds.shapes().len()];
+    for about in &both {
+        if let Reads::Shape(at) = about.reads
+            && !by_hash(about)
+        {
+            reached(kinds.shapes(), at).into_iter().for_each(|at| used[at as usize] = true);
+        }
+    }
+    let libraries = libraries(kinds, &both, &used);
     let library = |one: SourceId| libraries.iter().position(|&other| other == one).unwrap() as u64;
     let mut w = Writer::new();
     w.u8(4);
@@ -347,21 +404,6 @@ pub fn write_kinds(kinds: &Kinds, described: Described) -> Vec<u8> {
             w.raw(&pin.0);
         }
     }
-    // A kind says the hash of its layout where a reader can have its shape from elsewhere.
-    let by_hash = |about: &About| match described {
-        Described::Sealed => true,
-        Described::ByReference => kinds.pins.contains_key(&about.name.library),
-        Described::Shapes | Described::Everything => false,
-    };
-    // The shapes that kinds written with one reach, in the order they have.
-    let mut used = vec![false; kinds.shapes().len()];
-    for about in kinds.kinds().iter().chain(kinds.relations()) {
-        if let Reads::Shape(at) = about.reads
-            && !by_hash(about)
-        {
-            reach(kinds.shapes(), at, &mut used);
-        }
-    }
     let mut place = vec![0u32; used.len()];
     let mut count = 0;
     for (at, &used) in used.iter().enumerate() {
@@ -371,7 +413,7 @@ pub fn write_kinds(kinds: &Kinds, described: Described) -> Vec<u8> {
     w.uvar(count as u64);
     let writer = ShapeWriter { library: &library, place: &place, notes: described == Described::Everything };
     kinds.shapes().iter().zip(&used).filter(|&(_, &used)| used).for_each(|(shape, _)| writer.write(&mut w, shape));
-    for (list, of_kinds) in [(kinds.kinds(), true), (kinds.relations(), false)] {
+    for (list, of_kinds) in [(of_kinds, true), (relations, false)] {
         w.uvar(list.len() as u64);
         for about in list {
             w.uvar(library(about.name.library));
@@ -396,27 +438,9 @@ pub fn write_kinds(kinds: &Kinds, described: Described) -> Vec<u8> {
     w.bytes
 }
 
-fn reach(shapes: &[Shape], from: u32, used: &mut [bool]) {
-    let mut left = vec![from];
-    while let Some(at) = left.pop() {
-        if std::mem::replace(&mut used[at as usize], true) {
-            continue;
-        }
-        match &shapes[at as usize] {
-            Shape::Record(record) => {
-                for field in &record.fields {
-                    let mut holds = &field.holds;
-                    while let Type::List(item) = holds {
-                        holds = item;
-                    }
-                    if let Type::Shape(at) = holds {
-                        left.push(*at);
-                    }
-                }
-            }
-            Shape::Choice(choice) => left.extend(choice.cases.iter().filter_map(|case| case.record)),
-        }
-    }
+/// The kinds with their shapes and all that is said of them, for a step.
+pub fn write_kinds(kinds: &Kinds) -> Vec<u8> {
+    write_kinds_as(kinds, &Named::all(kinds), Described::Everything)
 }
 
 pub fn read_kinds(bytes: &[u8]) -> Read<Kinds> {

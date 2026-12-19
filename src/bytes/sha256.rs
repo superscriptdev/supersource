@@ -62,8 +62,8 @@ impl Sha256 {
         last[size - 8..size].copy_from_slice(&bits.to_be_bytes());
         mix(&mut self.state, &last[..size]);
         let mut digest = [0u8; 32];
-        for (into, word) in digest.chunks_exact_mut(4).zip(self.state) {
-            into.copy_from_slice(&word.to_be_bytes());
+        for (into, word) in digest.as_chunks_mut::<4>().0.iter_mut().zip(self.state) {
+            *into = word.to_be_bytes();
         }
         digest
     }
@@ -96,10 +96,10 @@ fn mix(state: &mut [u32; 8], bytes: &[u8]) {
 }
 
 fn plain(state: &mut [u32; 8], bytes: &[u8]) {
-    for run in bytes.chunks_exact(64) {
+    for run in bytes.as_chunks::<64>().0 {
         let mut w = [0u32; 64];
-        for (word, four) in w.iter_mut().zip(run.chunks_exact(4)) {
-            *word = u32::from_be_bytes(four.try_into().unwrap());
+        for (word, four) in w.iter_mut().zip(run.as_chunks::<4>().0) {
+            *word = u32::from_be_bytes(*four);
         }
         for i in 16..64 {
             let a = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
@@ -143,7 +143,7 @@ mod x86 {
             let high = _mm_shuffle_epi32(_mm_loadu_si128(state.as_ptr().add(4).cast()), 0x1B);
             let mut abef = _mm_alignr_epi8(low, high, 8);
             let mut cdgh = _mm_blend_epi16(high, low, 0xF0);
-            for run in bytes.chunks_exact(64) {
+            for run in bytes.as_chunks::<64>().0 {
                 let (abef_before, cdgh_before) = (abef, cdgh);
                 let mut w = [_mm_setzero_si128(); 4];
                 for (i, word) in w.iter_mut().enumerate() {

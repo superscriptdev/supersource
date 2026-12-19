@@ -17,6 +17,10 @@ impl Aligned {
         self.length
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.length == 0
+    }
+
     pub fn as_slice(&self) -> &[u8] {
         // `lines` is whole runs of 64 bytes one after another, and `length` never passes their end.
         unsafe { std::slice::from_raw_parts(self.lines.as_ptr().cast(), self.length) }

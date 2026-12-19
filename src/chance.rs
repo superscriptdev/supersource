@@ -16,7 +16,7 @@ impl Chance {
 
     /// A number below `end`.
     pub fn up_to(&mut self, end: u64) -> u64 {
-        (self.next() as u128 * end as u128 >> 64) as u64
+        ((self.next() as u128 * end as u128) >> 64) as u64
     }
 
     pub fn bytes(&mut self, count: usize) -> Vec<u8> {

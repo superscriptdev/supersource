@@ -8,6 +8,7 @@
 //! it is blocks and an index of them (`file`), as `FORMAT.md` says byte by byte.
 
 pub mod bytes;
+pub mod change;
 pub mod file;
 pub mod kinds;
 pub mod list;

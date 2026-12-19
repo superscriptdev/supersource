@@ -47,16 +47,20 @@ pub struct Node {
 pub struct ByHand(pub BTreeMap<Id, Node>, Vec<Id>);
 
 impl ByHand {
+    /// The nodes of a source, with their kinds and relations by the numbers `empty` gives them.
     pub fn of(source: &Source) -> ByHand {
+        let first = empty(1).kinds;
+        let kind = |kind: Kind| first.find(source.kinds.kind(kind).name).map_or(100 + kind.0, |kind| kind.0);
+        let relation = |one: Relation| first.find_relation(source.kinds.relation(one).name).map_or(100 + one.0, |one| one.0);
         let nodes: BTreeMap<Id, Node> = source
             .walk(source.root())
             .map(|id| {
                 let node = Node {
                     parent: source.parent(id),
-                    kind: source.kind(id).unwrap().0,
+                    kind: kind(source.kind(id).unwrap()),
                     payload: source.payload(id).to_vec().unwrap(),
                     children: source.children(id).collect(),
-                    links: source.references(id).map(|r| (r.relation.0, r.target, r.data.to_vec())).collect(),
+                    links: source.references(id).map(|r| (relation(r.relation), r.target, r.data.to_vec())).collect(),
                 };
                 (id, node)
             })
@@ -160,6 +164,7 @@ fn payload(kind: Kind, chance: &mut Chance) -> Vec<u8> {
 
 /// Makes edits by chance to a source and to the one kept by hand, which say the same after each.
 pub fn edit(source: &mut Source, hand: &mut ByHand, chance: &mut Chance, times: usize) {
+    let here = source.kinds.adopt(&empty(1).kinds);
     for _ in 0..times {
         let id = hand.any(chance);
         let kind = chance.one(&[FOLDER, FOLDER, PLACE, BYTES, TAG]);
@@ -204,7 +209,7 @@ pub fn edit(source: &mut Source, hand: &mut ByHand, chance: &mut Chance, times: 
                 };
                 let length = if chance.up_to(2) == 0 { 0 } else { chance.up_to(20) as usize };
                 let (relation, place, data) = (chance.up_to(2) as u16, chance.up_to(4) as usize, chance.bytes(length));
-                source.connect(id, place, Relation(relation), target, &data).unwrap();
+                source.connect(id, place, here.relations[relation as usize], target, &data).unwrap();
                 let links = &mut hand.0.get_mut(&id).unwrap().links;
                 links.insert(place.min(links.len()), (relation, target, data));
             }
@@ -215,16 +220,17 @@ pub fn edit(source: &mut Source, hand: &mut ByHand, chance: &mut Chance, times: 
                 source.disconnect(id, place).unwrap();
             }
             12 => {
-                source.retype(id, kind).unwrap();
+                source.retype(id, here.kinds[kind.0 as usize]).unwrap();
                 hand.0.get_mut(&id).unwrap().kind = kind.0;
             }
             _ => {
                 let (payload, place) = (payload(kind, chance), chance.up_to(9) as usize);
+                let number = here.kinds[kind.0 as usize];
                 let new = if chance.up_to(30) == 0 {
                     let id = Id::new(source.next_id() + chance.up_to(1 << 40));
-                    source.add_as(id, hand.any(chance), place, kind, &payload).unwrap()
+                    source.add_as(id, hand.any(chance), place, number, &payload).unwrap()
                 } else {
-                    source.add(id, place, kind, &payload).unwrap()
+                    source.add(id, place, number, &payload).unwrap()
                 };
                 let parent = source.parent(new);
                 let under = &mut hand.0.get_mut(&parent).unwrap().children;

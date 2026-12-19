@@ -1,6 +1,10 @@
 //! What a source's kinds and relations are: who each is, what it is called and how its bytes read.
 
+mod adopt;
 pub mod shape;
+pub mod units;
+
+pub use adopt::Adopted;
 
 use crate::{Hash, SourceId};
 use shape::{Shape, ShapeError};
@@ -38,6 +42,13 @@ pub struct Kind(pub u16);
 /// A relation's place in its source's list of relations.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct Relation(pub u16);
+
+/// One of a source's kinds or relations.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Of {
+    Kind(Kind),
+    Relation(Relation),
+}
 
 /// What a kind says of its nodes to a reader without the kind's software.
 pub mod facts {
@@ -163,6 +174,18 @@ impl Kinds {
 
     pub fn rename(&mut self, kind: Kind, label: &str) {
         self.kinds[kind.0 as usize].label = label.to_string();
+    }
+
+    pub fn rename_relation(&mut self, relation: Relation, label: &str) {
+        self.relations[relation.0 as usize].label = label.to_string();
+    }
+
+    /// What is said of either.
+    pub fn about(&self, of: Of) -> &About {
+        match of {
+            Of::Kind(kind) => self.kind(kind),
+            Of::Relation(relation) => self.relation(relation),
+        }
     }
 
     /// The hash of how something's bytes are laid out, or 32 zeros when nobody knows.

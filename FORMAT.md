@@ -204,7 +204,7 @@ list of entries, each:
   a node is found from its id without reading any block, and an id in no run belongs to no node.
 
 A reader that has the pages knows every part of the source by its id, its kind and its label, knows what lies in what down to the
-open nodes' children, and can say of any reference whether its target is read, not read yet, not held by this copy, or gone.
+open nodes' children, and can say of any reference whether its target is read, waits in the file, lies in a block this copy lacks, or is gone.
 
 ## The kinds
 
@@ -217,6 +217,8 @@ list of shapes
 list of kinds:       uvar library · u64 number · text label · u16 facts · u8 has · …
 list of relations:   uvar library · u64 number · text label · u8 has · …
 ```
+
+The list holds the kinds that a node of this source has and the relations that a reference has, and no other.
 
 `has` is 0 when nothing is said of its bytes, 1 with the hash of its [layout](#what-a-layouts-hash-is), and 2 with a `uvar`, the
 place of its shape in the list.
@@ -290,7 +292,13 @@ What a field `says` beyond that is a set of bits, and what each brings follows i
 | 512 | a note about it | `text` |
 | 1024 | its number in another system | `uvar` |
 
-A record's `facts` is 1 when its fields change as one, so a merge takes it whole.
+A record's `facts` are two bits.
+
+- **1: its fields change as one,** so a merge takes it whole.
+- **2: any of its fields may be unset.** The record begins with a bit for each of its fields, in their order and from the lowest bit of
+  the first byte up, which is 1 when the field is set. Its fields lie after those bytes. The bytes of an unset field are zero. The bit
+  of a field that is a node of its own is zero, since the node is there or isn't. So a record that changes one field of another says
+  that field alone.
 
 A flat field names a shape that comes before its own record in the list, so no record lies inside itself. A list may name any
 shape.
@@ -301,7 +309,7 @@ Two shapes that lay their bytes out alike have one hash. It is the SHA-256 of th
 the payload, since a field that is a node of its own has no place in the bytes:
 
 ```text
-record   u8 1 · uvar size · list of fields:  text name · type · uvar offset · uvar count · u8 (body ? 1 : 0) + (0 to 1 ? 2 : 0)
+record   u8 1 · u8 may be unset · uvar size · list of fields:  text name · type · uvar offset · uvar count · u8 (body ? 1 : 0) + (0 to 1 ? 2 : 0)
 choice   u8 2 · u8 tag · uvar size · uvar room · list of cases:  text name · svar value · the hash of its record's layout, or 32 zeros
 type     as above, with the hash of the shape's layout after 17 in place of its number
 ```
@@ -320,6 +328,73 @@ for each relation a reference has, the same way
 
 It follows from the index and the kinds alone, so a copy that holds some of a source's blocks still says which state it is of.
 Compression, how much a file says about its kinds, labels, notes and dead blocks leave it as it is.
+
+## A step
+
+A step is changes to a source that are made together or not at all. It names kinds and relations by their identity, so it means the
+same in every copy of the source.
+
+```text
+u8 5
+uvar length · the kinds           what the step says of kinds and relations, as the block in [the kinds](#the-kinds), or no bytes
+list of libraries:   id
+list of kinds:       uvar library · u64 number
+list of relations:   uvar library · u64 number
+uvar note                         0, or a kind's place in the list + 1 and then a payload
+list of changes
+```
+
+A **payload** here is a `uvar` length and the bytes. A **place** is 0 for the end, or 1 more than the number of children, or of
+references, that come before it. A **note** says what the step was, for whoever made it, in a kind of theirs.
+
+Each change but the last two begins with its number, as `u8`, and the node it is about, as a `svar` from the node of the change
+before it (0 before the first). Another node in it is written as a `svar` from its own.
+
+| | Change | Follows |
+|---|---|---|
+| 1 | a new node | `svar` parent · place · `uvar` kind · payload |
+| 2 | a new root | `uvar` kind · payload |
+| 3 | the node goes, with everything under it | |
+| 4 | it moves under another node, or to another place | `svar` parent · place, once it is taken out of where it was |
+| 5 | it gets another kind | `uvar` kind |
+| 6 | it gets another payload | payload |
+| 7 | some of its bytes become others | `uvar` at · `uvar` how many go · payload |
+| 8 | a new reference | place · `uvar` relation · `svar` target · payload |
+| 9 | a new reference that is unbound | place · `uvar` relation · payload |
+| 10 | a reference goes | `uvar` how many come before it |
+| 11 | something else is said of a kind | `uvar` kind, which the step's kinds describe |
+| 12 | something else is said of a relation | `uvar` relation, which the step's kinds describe |
+
+A program that makes a step stops at a change it can't make, such as one about a node that is gone, and takes back those before it.
+
+A kind that the reader of a step may not know is described in the step. In [a file of changes](#a-file-of-changes) the reader knows the
+kinds and relations that the nodes and references of the state it stands on have, and those of the steps before.
+
+## A file of changes
+
+Steps that stand on one state of a source lie in a file of their own. It holds the work since a save, work that was done apart from the
+others, or a proposal.
+
+```text
+header   8F 53 53 43 48 0D 0A 1A · u16 1 · u16 0 · u32 0
+frames   the first is what the steps stand on, and each after it is a step
+frame    u64 length · the first 8 bytes of the SHA-256 of the bytes · the bytes
+```
+
+What the steps stand on is:
+
+```text
+u8 6 · id source · hash state · u8 from a file
+when it is from a file:   hash of the file's bytes · text where to look for it · text what read it
+```
+
+The state's hash is [a state's hash](#what-a-states-hash-is), and the steps are made in the source only when it is in that state. **A state
+that was read from another program's file,** such as a picture, lies in no source. The file's hash then says which bytes it was, and
+what read it says which program, with its version, makes that state of them.
+
+A step is added after the last, and nothing before it changes. A reader stops at the first frame that is cut short or fails its check,
+and a program that adds a step there cuts the file to that place first. So a program that stops while it writes loses the step it was
+writing and none before it.
 
 ## Reading bytes from anyone
 

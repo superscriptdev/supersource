@@ -82,9 +82,18 @@ pub struct Record {
     pub name: String,
     /// Its fields change as one, so a merge takes it whole.
     pub together: bool,
+    /// Any of its fields may be unset. It begins with a bit for each, as `mask` says.
+    pub partial: bool,
     pub size: u64,
     pub align: u8,
     pub fields: Vec<Field>,
+}
+
+impl Record {
+    /// The bytes at its start that say which of its fields are set: a bit for each in their order, from the lowest up.
+    pub fn mask(&self) -> u64 {
+        if self.partial { self.fields.len().div_ceil(8) as u64 } else { 0 }
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -158,9 +167,39 @@ impl Shape {
         }
     }
 
+    /// Each place in the list of shapes that this one names.
+    pub(super) fn each_shape(&mut self, what: &mut dyn FnMut(&mut u32)) {
+        match self {
+            Shape::Record(record) => {
+                for field in &mut record.fields {
+                    let mut holds = &mut field.holds;
+                    while let Type::List(item) = holds {
+                        holds = item;
+                    }
+                    if let Type::Shape(at) = holds {
+                        what(at);
+                    }
+                }
+            }
+            Shape::Choice(choice) => choice.cases.iter_mut().filter_map(|case| case.record.as_mut()).for_each(what),
+        }
+    }
+
     pub fn is_text(&self) -> bool {
         matches!(self, Shape::Record(r) if r.size == 0 && matches!(&r.fields[..], [f] if f.body && f.holds == Type::Text))
     }
+}
+
+/// A shape and all it names, in the order they have in the list.
+pub(crate) fn reached(shapes: &[Shape], from: u32) -> Vec<u32> {
+    let mut all = std::collections::BTreeSet::new();
+    let mut left = vec![from];
+    while let Some(at) = left.pop() {
+        if all.insert(at) {
+            shapes[at as usize].clone().each_shape(&mut |at| left.push(*at));
+        }
+    }
+    all.into_iter().collect()
 }
 
 /// Why a shape can't be what it says.
@@ -206,6 +245,9 @@ pub(super) fn check(shape: &Shape, at: usize, shapes: &[Shape], known: usize) ->
     match shape {
         Shape::Record(record) => {
             let mut bodies = 0;
+            if record.mask() > record.size {
+                return no(format!("`{}` has no room to say which of its fields are set", record.name));
+            }
             for field in &record.fields {
                 let whose = || format!("field `{}` of `{}`", field.name, record.name);
                 let mut item = &field.holds;
@@ -234,6 +276,9 @@ pub(super) fn check(shape: &Shape, at: usize, shapes: &[Shape], known: usize) ->
                     let end = one.checked_mul(field.count).and_then(|size| size.checked_add(field.offset));
                     if field.count == 0 || end.is_none_or(|end| end > record.size) {
                         return no(format!("{} reaches past its record's {} bytes", whose(), record.size));
+                    }
+                    if field.offset < record.mask() && one > 0 {
+                        return no(format!("{} lies over the bits that say which fields are set", whose()));
                     }
                 } else if field.count != 1 {
                     return no(format!("{} has no fixed size, so it can't lie side by side", whose()));
@@ -279,6 +324,7 @@ pub(super) fn layout(shape: &Shape, shapes: &[Shape], layouts: &[Hash]) -> Hash 
         Shape::Record(record) => {
             let here: Vec<&Field> = record.fields.iter().filter(|f| f.body || size_of(&f.holds, shapes).is_some()).collect();
             w.u8(1);
+            w.u8(record.partial as u8);
             w.uvar(record.size);
             w.uvar(here.len() as u64);
             for field in here {
@@ -365,7 +411,7 @@ impl ShapeWriter<'_> {
                 w.u8(1);
                 self.identity(w, record.identity);
                 w.text(&record.name);
-                w.u8(record.together as u8);
+                w.u8(record.together as u8 | (record.partial as u8) << 1);
                 w.uvar(record.size);
                 w.u8(record.align);
                 w.uvar(record.fields.len() as u64);
@@ -459,14 +505,14 @@ pub(crate) fn read_shapes(r: &mut Reader, libraries: &[SourceId]) -> Read<Vec<Sh
         let name = r.text()?.to_string();
         let shape = match what {
             1 => {
-                let together = match r.u8()? {
-                    0 => false,
-                    1 => true,
-                    other => return corrupt!("record `{name}` has the facts {other}"),
-                };
+                let facts = r.u8()?;
+                if facts > 3 {
+                    return corrupt!("record `{name}` has the facts {facts}");
+                }
+                let (together, partial) = (facts & 1 != 0, facts & 2 != 0);
                 let (size, align) = (r.uvar()?, r.u8()?);
                 let fields = r.count(6, "a record's fields")?;
-                let mut record = Record { identity, name, together, size, align, fields: Vec::with_capacity(fields) };
+                let mut record = Record { identity, name, together, partial, size, align, fields: Vec::with_capacity(fields) };
                 for _ in 0..fields {
                     let field = read_field(r, libraries, &shapes)?;
                     record.fields.push(field);
@@ -622,6 +668,7 @@ mod tests {
             identity: name(9),
             name: "Tree".into(),
             together: true,
+            partial: false,
             size: 16,
             align: 4,
             fields: vec![wide, Field::new("fill", Type::Shape(1), 4), list, Field::new("title", Type::Text, 0), children],
@@ -672,6 +719,7 @@ mod tests {
             check(&shapes[0], 0, &shapes, 1).is_err()
         };
         assert!(refused(&|r| r.size = 7));
+        assert!(refused(&|r| r.partial = true));
         assert!(refused(&|r| r.fields[0].count = u64::MAX));
         assert!(refused(&|r| r.fields[0].holds = Type::Shape(0)));
         assert!(refused(&|r| r.fields[0].holds = Type::Shape(1)));

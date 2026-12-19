@@ -447,7 +447,7 @@ mod tests {
     #[test]
     fn damaged_bytes_are_refused_or_read_as_something_of_the_right_length() {
         let mut chance = Chance::new(3);
-        let text: Vec<u8> = (0..5000).map(|i| b"the quick brown fox"[i * 7 % 19 + i % 1]).collect();
+        let text: Vec<u8> = (0..5000).map(|i| b"the quick brown fox"[i * 7 % 19]).collect();
         let packed = deflate(&text, 6);
         for _ in 0..3000 {
             let mut bad = packed.clone();

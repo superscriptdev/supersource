@@ -72,6 +72,13 @@ pub struct Large {
     pieces: Vec<Piece>,
 }
 
+impl PartialEq for Large {
+    fn eq(&self, other: &Large) -> bool {
+        let same = |(one, two): (&Piece, &Piece)| one.hash() == two.hash();
+        self.length == other.length && self.pieces.iter().zip(&other.pieces).all(same)
+    }
+}
+
 impl Large {
     pub(crate) fn of(bytes: &[u8]) -> Large {
         Large { length: bytes.len() as u64, pieces: bytes.chunks(PIECE).map(Piece::new).collect() }
