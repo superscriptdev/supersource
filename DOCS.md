@@ -91,7 +91,7 @@ Three words say what is in a node:
 
 Two kinds may point at one record, so a size and a margin can both be a pair of numbers and stay two things.
 
-A kind is known by the source that declares it and its number there. The label is what it is called, and a rename changes the label
+A kind is known by the source that declares it and its number there. The name is what it is called, and a rename changes the name
 alone. Every file says how the bytes of its kinds read, so a program that has never heard of a kind can print it, check it, compare it
 and merge it field by field.
 
@@ -106,7 +106,7 @@ the file, in memory, on a graphics card and in a FlatBuffers struct.
 | an enum | one of some cases, each with fields of its own if it needs them |
 | text, bytes, a list | in place of the record's end as its **body**, or as a node of its own |
 
-A field can say more: its usual, least and greatest value, its unit, a note, that it has to be there, that it is no longer used, that a
+A field can say more: its default, its min and its max, its unit, a note, that it has to be there, that it is deprecated, that a
 whole number stands for 0 to 1, which fields are the sides of a grid, and its number in another system.
 
 **A field that can't lie in place is a node of its own,** a child of the record's node whose kind is the field. A title is a node, and a
@@ -127,7 +127,7 @@ library  n0
   record  {} "Book"   @book
     field  {holds u32} "pages"
       note  "Without the covers."
-      least  0x01000000
+      min  0x01000000
     field  {holds record} "binding"
       --holds--> @binding
     field  {holds text, required true} "title"
@@ -154,25 +154,23 @@ leave any of them unset, so it is a change of that record.
 | A kind can say | and then |
 |---|---|
 | `ordered` | a comparison and a merge keep the order of its children |
-| `one` | a node holds one of it at most, so two people's are two versions of one thing |
-| `about` | it is about the node it lies in, as a comment is |
-| `editing` | a build leaves it out |
-| `closed` | what is in it is bytes to keep |
+| `single` | a node holds one of it at most, so two people's are two versions of one thing |
+| `editor_only` | a build leaves it out |
 
 ### When a declaration changes
 
-`supersource declare shelf.ss library.ss` makes the kinds of a source what the library declares them as now. Each payload is put into the
-new record: fields are matched by identity, so renamed and moved ones keep their values, a new one has its usual value, and a number may
+`supersource migrate shelf.ss library.ss` makes the kinds of a source what the library declares them as now. Each payload is put into the
+new record: fields are matched by identity, so renamed and moved ones keep their values, a new one has its default, and a number may
 become a larger type. When a value has no place in the new record, it is told with its node and the source stays as it was.
 
 ## Other sources
 
-A `dependency` says which other source this one names, the state it is pinned to, and where to look for it. An `elsewhere` node stands for
+A `dependency` says which other source this one names, the state it is pinned to, and where to look for it. An `external` node stands for
 one node of it, and everything else points at that as at any node:
 
 ```text
   dependency  {source 0x0000000000000000000000000000beef, state 0x…} "colours.ss"   @colours
-  elsewhere  {node 5}   @red
+  external  {node 5}   @red
     --of--> @colours
 ```
 
@@ -207,8 +205,8 @@ doc  ""   n0
 | bytes that are not what the kind says | `raw 0x…` |
 | a long body | `<200 bytes>`, which stands for what is there |
 
-A name that is no single word stands in double quotes. Two kinds with one label are written with their identity, as
-`36ed…/12/table`. A field that has its usual value is left out. `--whole` prints those and long bodies too, and `--depth 1` stops after a
+A name that is no single word stands in double quotes. Two kinds with one name are written with their identity, as
+`36ed…/12/table`. A field that has its default is left out. `--whole` prints those and long bodies too, and `--depth 1` stops after a
 level and writes `...` where it left something out.
 
 `put` makes the source read as a text says:
@@ -226,7 +224,7 @@ level and writes `...` where it left something out.
     paragraph  "The end"
   ```
 
-- **A field that is left out of a record has its usual value,** and the same goes for a column of a list.
+- **A field that is left out of a record has its default,** and the same goes for a column of a list.
 
 The last line that `cat` prints is the hash of what it showed. `put` refuses a text that has it when the node has changed since, so an
 older version never goes over a newer one. `--force` puts it all the same.
@@ -251,10 +249,10 @@ Nothing is saved when a line can't be read or a payload is not what its kind say
 | `hash <file> [n]` | the hash of its state, or of the tree under a node |
 | `list <file>` | every node as a line, to compare two programs that read it |
 | `diff <before> <after>` | the changes that make one state another |
-| `changes <file of changes>` | the steps in it |
+| `journal <journal>` | the steps in it |
 | `new <file> [--root kind] [--kinds source]` | a new source |
 | `put <file> <text file>` | makes it read as a text says |
-| `declare <file> [library...]` | takes up what records are declared as now |
+| `migrate <file> [library...]` | puts every payload into the records that are declared now |
 | `merge <common> <ours> <theirs> <out>` | two states as one |
 | `graft <into> <from> <out> <n>...` | trees of one state put into another |
 | `build <file> <out>` | a source for those who only use it |
@@ -280,13 +278,13 @@ use supersource::{Id, SourceId, Source};
 # std::fs::create_dir_all(&folder)?;
 # let path = folder.join("shelf.ss");
 let mut shelf = Source::new(SourceId::made());
-let name = supersource::kinds::Name::made(shelf.id, "shelf");
-let kind = shelf.kinds.use_kind(name, "shelf");
+let identity = supersource::kinds::Identity::made(shelf.id, "shelf");
+let kind = shelf.kinds.use_kind(identity, "shelf");
 let root = shelf.add_root(kind, &[])?;
 let book = shelf.add_last(root, kind, b"Emma")?;
 file::create(&path, &shelf, How::default())?;
 
-// Opening reads the index. Each part is read when it is asked for.
+// Opening reads the index. Each chunk is read when it is asked for.
 let (mut file, mut shelf) = File::open(&path)?;
 shelf.read_node(book)?;
 shelf.set_payload(book, b"Persuasion")?;
@@ -303,10 +301,10 @@ text::cat(&shelf, root, Show::default(), &mut |line| println!("{line}"))?;
 |---|---|
 | `source` | `Source`: the nodes, reading them, and the edits that are refused or made whole. `Incoming`: what points at each node |
 | `kinds` | `Kinds`: the kinds and relations of a source with what each says, the records and enums they point at (`Shape` is either), and a payload put from one record into another |
-| `records` | the records, enums and kinds that some nodes declare, the nodes that declare them, and a source that takes up a changed declaration |
-| `file` | `File`: opening, saving, compacting, copies that hold some parts, and the files of other programs |
+| `records` | the records, enums and kinds that some nodes declare, the nodes that declare them, and a source whose payloads are put into a changed declaration |
+| `file` | `File`: opening, saving, compacting, copies that hold some chunks, and the files of other programs |
 | `change` | `Step` and `Change`, the step between two states, merging, grafting and files of changes |
-| `elsewhere` | dependencies and the nodes that stand for ones in other sources |
+| `external` | dependencies and the nodes that stand for ones in other sources |
 | `check`, `tree`, `build` | what is not as it should be, the hash of a tree, and builds |
 | `text` | `cat` and `put` |
 | `cli` | the command line as a function, for a program with verbs of its own |
@@ -319,8 +317,8 @@ use supersource::{Source, SourceId};
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 # let mut common = Source::new(SourceId([1; 16]));
-# let name = supersource::kinds::Name::made(common.id, "note");
-# let kind = common.kinds.use_kind(name, "note");
+# let identity = supersource::kinds::Identity::made(common.id, "note");
+# let kind = common.kinds.use_kind(identity, "note");
 # let root = common.add_root(kind, b"one two three")?;
 # let (mut ours, mut theirs) = (common.clone(), common.clone());
 # ours.add_last(root, kind, b"from us")?;
@@ -356,7 +354,7 @@ away brings along. A step that was cut short when the program stopped is left ou
 ### Saving
 
 A save adds the blocks that changed at the end of the file, and then says with one small write which state is the newest. A save that is
-cut short leaves the file as it was. Parts that nobody read are left as they are, so one edit in a file of half a million nodes reads and
+cut short leaves the file as it was. Chunks that nobody read are left as they are, so one edit in a file of half a million nodes reads and
 writes some tens of kilobytes.
 
 One program saves at a time. A save into a file that another has saved since it was opened is `Failed::Newer`, and writes nothing. Open
@@ -369,10 +367,10 @@ reading what it opened.
 
 ### A part of a source
 
-`File::parts` lists every part with the nodes at its top, their labels and the kinds in it, without reading any. `Source::read_node` and
+`File::chunks` lists every chunk with the nodes at its top, their names and the kinds in it, without reading any. `Source::read_node` and
 `Source::read_tree` read what they need.
 
-`File::copy` writes a copy that holds some of the parts. The copy knows all of them by their hashes, `File::missing` lists what it lacks,
+`File::copy` writes a copy that holds some of the chunks. The copy knows all of them by their hashes, `File::missing` lists what it lacks,
 and `File::add_blocks` takes what arrived, from wherever it came. So a source can be shown before it is all there.
 
 ### Files of other programs

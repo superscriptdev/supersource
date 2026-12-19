@@ -20,21 +20,21 @@ impl Kinds {
     }
 
     pub fn adopt_kind(&mut self, from: &Kinds, about: &About) -> Kind {
-        if let Some(kind) = self.find(about.name) {
+        if let Some(kind) = self.find(about.identity) {
             return kind;
         }
         let reads = self.adopt_reads(from, about.reads);
-        let kind = self.use_kind(about.name, &about.label);
+        let kind = self.use_kind(about.identity, &about.name);
         self.describe(kind, about.facts, reads);
         kind
     }
 
     pub fn adopt_relation(&mut self, from: &Kinds, about: &About) -> Relation {
-        if let Some(relation) = self.find_relation(about.name) {
+        if let Some(relation) = self.find_relation(about.identity) {
             return relation;
         }
         let reads = self.adopt_reads(from, about.reads);
-        let relation = self.use_relation(about.name, &about.label);
+        let relation = self.use_relation(about.identity, &about.name);
         self.describe_relation(relation, reads);
         relation
     }
@@ -71,8 +71,8 @@ impl Kinds {
 
     /// Whether two sources say the same of a kind or of a relation, what it is called included.
     pub fn same(&self, one: &About, other: &Kinds, two: &About) -> bool {
-        one.name == two.name
-            && one.label == two.label
+        one.identity == two.identity
+            && one.name == two.name
             && one.facts == two.facts
             && match (one.reads, two.reads) {
                 (Reads::Shape(one), Reads::Shape(two)) => same_shape(&self.shapes, one, &other.shapes, two, &mut HashSet::new()),
@@ -90,8 +90,8 @@ fn same_shape(here: &[Shape], one: u32, there: &[Shape], two: u32, met: &mut Has
     let mut same = |one: u32, two: u32| same_shape(here, one, there, two, met);
     match (&here[one as usize], &there[two as usize]) {
         (Shape::Record(one), Shape::Record(two)) => {
-            let alike = (&one.identity, &one.name, one.together, one.partial, one.size, one.align)
-                == (&two.identity, &two.name, two.together, two.partial, two.size, two.align);
+            let alike = (&one.identity, &one.name, one.atomic, one.partial, one.size, one.align)
+                == (&two.identity, &two.name, two.atomic, two.partial, two.size, two.align);
             alike
                 && one.fields.len() == two.fields.len()
                 && one.fields.iter().zip(&two.fields).all(|(one, two)| {
@@ -131,7 +131,7 @@ fn same_type(one: &Type, two: &Type, same: &mut impl FnMut(u32, u32) -> bool) ->
 mod tests {
     use crate::SourceId;
     use crate::kinds::shape::{Field, Number, Record, Shape, Type};
-    use crate::kinds::{Kinds, Name, Reads};
+    use crate::kinds::{Identity, Kinds, Reads};
 
     /// A tree whose nodes hold a point and a list of trees, with `before` shapes ahead of it.
     fn made(before: usize) -> Kinds {
@@ -147,7 +147,7 @@ mod tests {
         let branches = Field::new("branches", Type::List(Box::new(Type::Shape(point + 1))), 0);
         let fields = vec![Field::new("at", Type::Shape(point), 0), branches];
         let tree = kinds.add_shape(Shape::Record(Record { name: "Tree".into(), size: 8, align: 4, fields, ..Record::default() }));
-        let kind = kinds.use_kind(Name::new(SourceId([1; 16]), 7), "tree");
+        let kind = kinds.use_kind(Identity::new(SourceId([1; 16]), 7), "tree");
         kinds.describe(kind, 8, Reads::Shape(tree.unwrap()));
         kinds
     }

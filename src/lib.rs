@@ -12,7 +12,7 @@ pub mod bytes;
 pub mod change;
 pub mod check;
 pub mod cli;
-pub mod elsewhere;
+pub mod external;
 pub mod file;
 pub mod kinds;
 pub mod list;

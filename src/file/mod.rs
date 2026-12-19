@@ -1,17 +1,17 @@
 //! A source on disk: blocks and an index of them. `FORMAT.md` has every byte of it.
 //!
-//! [`File::open`] reads the index alone, and answers a source that knows all its parts and has read none. Then
-//! [`Source::read_part`] reads one, and [`Source::read_all`] the rest. [`File::save`] adds the blocks that changed at the end of
-//! the file and leaves unread parts as they are, and [`create`] writes a file whole. [`File::copy`] makes one that holds some of
-//! the parts.
+//! [`File::open`] reads the index alone, and answers a source that knows all its chunks and has read none. Then
+//! [`Source::read_chunk`] reads one, and [`Source::read_all`] the rest. [`File::save`] adds the blocks that changed at the end of
+//! the file and leaves unread chunks as they are, and [`create`] writes a file whole. [`File::copy`] makes one that holds some of
+//! the chunks.
 
 mod alone;
 mod beside;
 mod block;
+mod chunks;
 mod copy;
 mod cut;
 mod index;
-mod parts;
 mod store;
 mod write;
 
@@ -19,12 +19,12 @@ use crate::bytes::{Corrupt, Read, Reader, Writer};
 use crate::kinds::Kinds;
 use crate::source::{Lost, Refused, Source};
 use crate::{Hash, corrupt};
+pub(crate) use chunks::Index;
+use chunks::{renumber, stand_ins};
 pub use copy::Keep;
+pub use index::{Chunk, MAJOR, MINOR, Top};
 use index::{Head, Slot};
-pub use index::{MAJOR, MINOR, Part, Top};
 pub(crate) use index::{read_kinds, write_kinds};
-pub(crate) use parts::Index;
-use parts::{renumber, stand_ins};
 use std::collections::HashMap;
 use std::fmt;
 use std::io::{Read as _, Seek, SeekFrom, Write};
@@ -188,7 +188,7 @@ pub struct File {
 }
 
 impl File {
-    /// Opens a file and reads its index. The source knows every part, and has read none.
+    /// Opens a file and reads its index. The source knows every chunk, and has read none.
     pub fn open(path: impl AsRef<Path>) -> Result<(File, Source), Failed> {
         let (mut file, source) = File::of(Store::Disk(std::fs::File::open(&path)?))?;
         file.path = Some(path.as_ref().to_path_buf());
@@ -199,7 +199,7 @@ impl File {
         File::of(Store::Memory(bytes))
     }
 
-    /// A file read whole, with every part in the source. A damaged part is an error here, and [`Source::read_all`] reads around
+    /// A file read whole, with every chunk in the source. A damaged chunk is an error here, and [`Source::read_all`] reads around
     /// it.
     pub fn read(path: impl AsRef<Path>) -> Result<(File, Source), Failed> {
         let (file, mut source) = File::open(path)?;
@@ -242,11 +242,11 @@ impl File {
         let head = Place { offset: slot.offset, length: slot.length, stored: 0, hash: slot.hash };
         let head = Head::read(&store.read(&head)?)?;
         let kinds = index::read_kinds(&store.read(&head.kinds)?)?;
-        let mut parts = Vec::new();
+        let mut chunks = Vec::new();
         for page in &head.pages {
-            index::read_page(&store.read(page)?, &kinds, &mut parts)?;
+            index::read_page(&store.read(page)?, &kinds, &mut chunks)?;
         }
-        let index = Index::new(store.clone(), parts);
+        let index = Index::new(store.clone(), chunks);
         let source = stand_ins(&head, kinds.clone(), &index)?;
         let mut foreign = Vec::new();
         for (_, place) in head.others.iter().filter(|(what, place)| *what == FOREIGN && place.is_held()) {
@@ -256,12 +256,12 @@ impl File {
         Ok((File { index, path: None, slot, newest: slot, head, kinds, foreign, saved, clock, fell_back: false }, source))
     }
 
-    /// Every part, in the order of the source.
-    pub fn parts(&self) -> &[Part] {
-        &self.index.parts
+    /// Every chunk, in the order of the source.
+    pub fn chunks(&self) -> &[Chunk] {
+        &self.index.chunks
     }
 
-    /// The state the file holds. It is known without reading a part.
+    /// The state the file holds. It is known without reading a chunk.
     pub fn state(&self) -> Hash {
         self.head.state
     }
@@ -272,16 +272,16 @@ impl File {
 
     /// Every block that this copy holds and a new head may name, by its hash.
     fn held(&self) -> HashMap<Hash, Place> {
-        let parts = self.index.parts.iter().map(|part| &part.place);
+        let chunks = self.index.chunks.iter().map(|chunk| &chunk.place);
         let others = self.head.others.iter().map(|(_, place)| place);
-        let all = parts.chain(self.index.pieces.values()).chain(&self.head.pages).chain(others).chain([&self.head.kinds]);
+        let all = chunks.chain(self.index.payload_chunks.values()).chain(&self.head.pages).chain(others).chain([&self.head.kinds]);
         all.filter(|place| place.is_held()).map(|place| (place.hash, *place)).collect()
     }
 
     /// Writes what changed since the file was opened or saved, after everything that is in it. Answers how many bytes it added,
     /// which is none when the source is as the file has it.
     ///
-    /// A part of the source that is not read stays as it is in the file. One beside a change may have to be read, where the
+    /// A chunk of the source that is not read stays as it is in the file. One beside a change may have to be read, where the
     /// source is cut in other places than it was.
     pub fn save(&mut self, source: &mut Source, how: How) -> Result<u64, Failed> {
         let cut = self.cut(source)?;
@@ -337,7 +337,7 @@ impl File {
             (None, Store::Disk(_)) => return Err(Failed::System("the file has no path to save it at".into())),
         }
         // The numbers of kinds are those of the source that was saved, also where the file has nothing new.
-        (self.head, self.kinds, self.index) = (made.head, kinds, Index::new(store, made.parts));
+        (self.head, self.kinds, self.index) = (made.head, kinds, Index::new(store, made.chunks));
         if let Some(slot) = slot {
             (self.slot, self.newest, self.fell_back) = (slot, slot, false);
         }
@@ -372,14 +372,14 @@ impl File {
 
 #[cfg(test)]
 mod tests {
-    use super::parts::Index;
+    use super::chunks::Index;
     use super::*;
     use crate::Id;
     use crate::SourceId;
     use crate::chance::Chance;
     use crate::kinds::shape::{Case, Enum, Field, Number, Record, Shape, Type};
+    use crate::kinds::{Identity, Reads};
     use crate::kinds::{Kind, Relation};
-    use crate::kinds::{Name, Reads};
 
     /// A source with a little of everything a file can hold.
     fn made(chance: &mut Chance, nodes: usize) -> Source {
@@ -389,7 +389,7 @@ mod tests {
         let shapes = [
             Shape::Record(Record { align: 1, fields: vec![Field::body("", Type::Text)], ..Record::default() }),
             Shape::Enum(Enum {
-                identity: Some(Name::new(library, 2)),
+                identity: Some(Identity::new(library, 2)),
                 name: "Side".into(),
                 tag: Number::U8,
                 size: 1,
@@ -408,11 +408,11 @@ mod tests {
             source.kinds.add_shape(shape).unwrap();
         }
         for (word, reads) in [("text", Reads::Shape(0)), ("place", Reads::Shape(2)), ("any", Reads::Unknown)] {
-            let kind = source.kinds.use_kind(Name::made(library, word), word);
+            let kind = source.kinds.use_kind(Identity::made(library, word), word);
             source.kinds.describe(kind, 8, reads);
         }
-        source.kinds.use_relation(Name::made(library, "to"), "to");
-        source.kinds.use_relation(Name::new(SourceId([7; 16]), 5), "elsewhere");
+        source.kinds.use_relation(Identity::made(library, "to"), "to");
+        source.kinds.use_relation(Identity::new(SourceId([7; 16]), 5), "elsewhere");
         let mut ids = vec![source.add_root(Kind(0), b"root").unwrap()];
         for _ in 0..nodes {
             let parent = ids[chance.up_to(ids.len() as u64) as usize];
@@ -456,27 +456,27 @@ mod tests {
         let source = made(&mut chance, 4_000);
         let bytes = write(&source, How::default()).unwrap();
         let (whole, _) = File::from_bytes(bytes.clone()).unwrap();
-        let parts = whole.parts();
-        assert!(parts.len() > 3);
+        let chunks = whole.chunks();
+        assert!(chunks.len() > 3);
         let mut taken = 0;
         for turn in 0..400 {
-            let at = turn % parts.len();
-            let raw = whole.index.store.read(&parts[at].place).unwrap();
+            let at = turn % chunks.len();
+            let raw = whole.index.store.read(&chunks[at].place).unwrap();
             let bad = changed(&mut chance, &raw);
             let (file, _) = File::from_bytes([&bytes[..], &bad].concat()).unwrap();
-            let mut changed = file.index.parts.clone();
+            let mut changed = file.index.chunks.clone();
             changed[at].place = Place { offset: bytes.len() as u64, length: bad.len() as u64, stored: 0, hash: Hash::of(&bad) };
             let index = Index::new(file.index.store.clone(), changed);
             let mut read = stand_ins(&file.head, file.kinds.clone(), &index).unwrap();
-            if read.read_part(at).is_err() {
+            if read.read_chunk(at).is_err() {
                 continue;
             }
             taken += 1;
             assert!(read.read_all().is_empty());
             let again = write(&read, How::default()).unwrap();
             let (again, _) = File::from_bytes(again).unwrap();
-            let tops = |part: &Part| part.tops.iter().map(|top| top.id).collect::<Vec<_>>();
-            let same = again.parts().iter().find(|part| tops(part) == tops(&parts[at]));
+            let tops = |chunk: &Chunk| chunk.tops.iter().map(|top| top.id).collect::<Vec<_>>();
+            let same = again.chunks().iter().find(|chunk| tops(chunk) == tops(&chunks[at]));
             assert_eq!(same.unwrap().place.hash, Hash::of(&bad), "turn {turn}");
         }
         assert!(taken > 30, "{taken} of the changes were of a payload or a reference, which make another right block");
@@ -496,9 +496,9 @@ mod tests {
                 assert!(head.write() == bad);
             }
             let _ = index::read_kinds(&changed(&mut chance, &kinds));
-            let (bad, mut parts) = (changed(&mut chance, &page), Vec::new());
-            if index::read_page(&bad, &read.kinds, &mut parts).is_ok() {
-                let _ = stand_ins(&file.head, read.kinds.clone(), &Index::new(file.index.store.clone(), parts));
+            let (bad, mut chunks) = (changed(&mut chance, &page), Vec::new());
+            if index::read_page(&bad, &read.kinds, &mut chunks).is_ok() {
+                let _ = stand_ins(&file.head, read.kinds.clone(), &Index::new(file.index.store.clone(), chunks));
             }
         }
     }

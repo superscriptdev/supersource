@@ -1,5 +1,5 @@
-//! A file of changes: steps that stand on a state of a source, which the file names by its hash (`FORMAT.md`, "A file of
-//! changes"). The work since a save, work done away from the others, a branch and a proposal are all this.
+//! A journal: steps that stand on a state of a source, which the file names by its hash (`FORMAT.md`, "A
+//! journal"). The work since a save, work done away from the others, a branch and a proposal are all this.
 
 use super::{Known, Step};
 use crate::bytes::{Corrupt, Read, Reader, Writer};
@@ -11,12 +11,12 @@ use std::fs::OpenOptions;
 use std::io::{Read as _, Seek, SeekFrom, Write};
 use std::path::Path;
 
-const MAGIC: [u8; 8] = *b"\x8FSSCH\r\n\x1A";
+const MAGIC: [u8; 8] = *b"\x8FSSJL\r\n\x1A";
 const FORM: u8 = 6;
 /// The magic and the version.
 const HEADER: usize = 16;
 
-/// What some changes stand on.
+/// What the steps of a journal stand on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Over {
     pub source: SourceId,
@@ -25,8 +25,8 @@ pub struct Over {
     pub from: Option<Foreign>,
 }
 
-/// An open file of changes.
-pub struct Changes {
+/// An open journal.
+pub struct Journal {
     file: std::fs::File,
     pub over: Over,
     /// The steps, as they lie in the file.
@@ -93,9 +93,9 @@ fn next_frame<'a>(r: &mut Reader<'a>) -> Option<&'a [u8]> {
     Some(bytes)
 }
 
-impl Changes {
-    /// Makes a file for the changes to `source` from now on, in place of one that is there. `over` says what they stand on.
-    pub fn create(path: impl AsRef<Path>, source: &Source, over: Over) -> Result<Changes, Failed> {
+impl Journal {
+    /// Makes a journal for the changes to `source` from now on, in place of one that is there. `over` says what they stand on.
+    pub fn create(path: impl AsRef<Path>, source: &Source, over: Over) -> Result<Journal, Failed> {
         let mut bytes = Writer::new();
         bytes.raw(&MAGIC);
         bytes.u16(crate::file::MAJOR);
@@ -105,16 +105,16 @@ impl Changes {
         let mut file = OpenOptions::new().read(true).write(true).create(true).truncate(true).open(path)?;
         file.write_all(&bytes.bytes)?;
         file.sync_data()?;
-        Ok(Changes { file, over, steps: Vec::new(), known: Known::of(source), end: bytes.len() as u64, torn: 0 })
+        Ok(Journal { file, over, steps: Vec::new(), known: Known::of(source), end: bytes.len() as u64, torn: 0 })
     }
 
-    /// Opens a file with every step that was written whole.
-    pub fn open(path: impl AsRef<Path>) -> Result<Changes, Failed> {
+    /// Opens a journal with every step that was written whole.
+    pub fn open(path: impl AsRef<Path>) -> Result<Journal, Failed> {
         let mut file = OpenOptions::new().read(true).write(true).open(path)?;
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
         let (over, steps, end) = parse(&bytes)?;
-        Ok(Changes { file, over, steps, known: Known::default(), end, torn: bytes.len() as u64 - end })
+        Ok(Journal { file, over, steps, known: Known::default(), end, torn: bytes.len() as u64 - end })
     }
 
     /// How many steps there are.

@@ -1,7 +1,7 @@
 //! Where a source is cut into blocks. The cut follows from the nodes alone, so two programs that save one state write the same
 //! blocks (`FORMAT.md`, "Cutting a source into blocks").
 
-use crate::source::{NO_ROW, PIECE, Payload, Source};
+use crate::source::{CHUNK, NO_ROW, Payload, Source};
 
 /// The most a block weighs, unless one node alone weighs more.
 pub const MOST: u64 = 1 << 16;
@@ -39,7 +39,7 @@ pub fn weight(source: &Source, row: u32) -> u64 {
     let data: usize = links.iter().map(|link| source.data_of(link).len()).sum();
     let payload = match source.payload_at(row) {
         Payload::Small(bytes) => bytes.len() as u64,
-        Payload::Large(large) => 32 * large.len().div_ceil(PIECE as u64),
+        Payload::Large(large) => 32 * large.len().div_ceil(CHUNK as u64),
     };
     16 + 8 * links.len() as u64 + data as u64 + payload
 }
@@ -66,7 +66,7 @@ pub fn cut(source: &Source) -> Cut {
         cut.place[row as usize] = at as u32;
         let own = if source.is_apart(row) { source.unread.tops[&row].1 } else { weight(source, row) };
         let all = whole[row as usize] + own;
-        // A part that is not read yet and has children here is open, since the index gave it them.
+        // A chunk that is not read yet and has children here is open, since the index gave it them.
         let open = source.rows[row as usize].children > 0 && all > MOST;
         whole[row as usize] = all;
         cut.open[row as usize] = open;

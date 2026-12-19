@@ -58,7 +58,7 @@ impl Units {
             units.as_one();
             return Some(units);
         };
-        if record.together || !units.inside(shapes, at, 0, &[], &[], &mut left) {
+        if record.atomic || !units.inside(shapes, at, 0, &[], &[], &mut left) {
             units.as_one();
         }
         units.head.sort_by_key(|unit| unit.at);
@@ -68,7 +68,7 @@ impl Units {
         }
         for (place, field) in record.fields.iter().enumerate().filter(|(_, field)| field.body) {
             units.body_field = place as u32;
-            units.body_set = (record.partial && !record.together).then_some((place as u64 / 8, 1 << (place % 8)));
+            units.body_set = (record.partial && !record.atomic).then_some((place as u64 / 8, 1 << (place % 8)));
             units.body = match &field.holds {
                 Type::Text => Body::Text,
                 Type::List(item) => Body::Items(size_of(item, shapes).unwrap_or(1)),
@@ -114,7 +114,7 @@ impl Units {
             }
             let parts = match &field.holds {
                 Type::Shape(at) => match &shapes[*at as usize] {
-                    Shape::Record(inner) if !inner.together && !inner.fields.is_empty() => Some(*at),
+                    Shape::Record(inner) if !inner.atomic && !inner.fields.is_empty() => Some(*at),
                     _ => None,
                 },
                 _ => None,

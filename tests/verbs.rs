@@ -4,7 +4,7 @@ mod common;
 
 use common::{ByHand, Chance, edit, empty};
 use std::path::PathBuf;
-use supersource::change::{Changes, Over, between};
+use supersource::change::{Journal, Over, between};
 use supersource::file::{self, File, How};
 use supersource::{Id, Source, cli};
 
@@ -59,7 +59,7 @@ const DECLARED: &str = r#"library  n0
   ...
   record  {} "Book"   @book
     field  {holds u32} "pages"
-      least  0x01000000
+      min  0x01000000
     field  {holds text, required true} "title"
   kind  {} "book"
     --holds--> @book
@@ -77,12 +77,12 @@ fn a_source_is_made_declared_and_filled_from_the_command_line() {
     let tried = done(&["put", path, &text, "--dry-run"]);
     assert!(tried.contains("nothing is written") && !done(&["cat", path]).contains("Book"));
     done(&["put", path, &text]);
-    assert!(done(&["kinds", path, "--declared"]).contains("pages  u32  at 0, least 1"));
+    assert!(done(&["kinds", path, "--declared"]).contains("pages  u32  at 0, min 1"));
 
     // What it declares is there for its own text at once.
     let book = "library \"Ours\" n0\n  ...\n  book {pages 320} @emma\n    title \"Emma\"";
     assert!(done(&["put", path, "--text", book]).starts_with("@emma is n"));
-    refused(&["put", path, "--text", "library n0\n  ...\n  book {pages 0}"], "below the least, 1");
+    refused(&["put", path, "--text", "library n0\n  ...\n  book {pages 0}"], "below the min, 1");
     assert!(done(&["find", path, "title"]).contains("\"Emma\""));
     assert!(done(&["check", path]).contains("nodes, whole"));
 
@@ -94,9 +94,9 @@ fn a_source_is_made_declared_and_filled_from_the_command_line() {
     let pages = done(&["find", path, "field", "pages"]);
     let pages = pages.split_whitespace().next().unwrap();
     done(&["put", path, "--text", &format!("field {{holds u16}} \"leaves\" {pages}")]);
-    assert!(done(&["declare", shelf, path]).contains("say anew what `book` is"));
+    assert!(done(&["migrate", shelf, path]).contains("say anew what `book` is"));
     assert!(done(&["cat", shelf]).contains("book  {leaves 9}"));
-    assert!(done(&["declare", shelf, path]).contains("nothing changes"));
+    assert!(done(&["migrate", shelf, path]).contains("nothing changes"));
     assert!(!done(&["check", shelf]).contains("missing"));
 }
 
@@ -201,13 +201,13 @@ fn a_file_of_changes_a_build_and_a_compact_file_are_told_of() {
     let mut source = empty(1);
     let root = source.root();
     let over = Over::of(&source).unwrap();
-    let path = folder.path("work.ssch");
-    let mut changes = Changes::create(&path, &source, over).unwrap();
+    let path = folder.path("work.ssj");
+    let mut changes = Journal::create(&path, &source, over).unwrap();
     let mut after = source.clone();
     after.set_payload(root, b"another word").unwrap();
     let step = between(&mut source, &after).unwrap();
     changes.append(&step, &source).unwrap();
-    let said = done(&["changes", &path]);
+    let said = done(&["journal", &path]);
     assert!(said.contains("0  1 change") && said.contains("another word"), "{said}");
 
     let path = folder.save("edited.ss", &after);

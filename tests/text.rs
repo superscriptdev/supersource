@@ -5,7 +5,7 @@ mod common;
 use common::{BYTES, ByHand, Chance, FOLDER, LIBRARY, edit, empty, shapes};
 use supersource::file::{File, How};
 use supersource::kinds::shape::{Field, Number, Record, Says, Shape, Type};
-use supersource::kinds::{Kinds, Name, Reads};
+use supersource::kinds::{Identity, Kinds, Reads};
 use supersource::text::{Cursor, Show, cat, print, put, read, stamp};
 use supersource::{Id, Payload, Source, file, own};
 
@@ -134,7 +134,7 @@ fn table() -> Source {
     let kinds = &mut source.kinds;
     let number = |name: &str, number, at| Field::new(name, Type::Number(number), at);
     let mut x = number("x", Number::F32, 4);
-    x.says = Says { usual: Some(7f32.to_le_bytes().to_vec()), ..Says::default() };
+    x.says = Says { default: Some(7f32.to_le_bytes().to_vec()), ..Says::default() };
     let row = Record {
         size: 12,
         align: 4,
@@ -148,11 +148,11 @@ fn table() -> Source {
     let heading = kinds.add_shape(Shape::Record(Record { size: 1, align: 1, fields, ..Record::default() })).unwrap();
     let one =
         kinds.add_shape(Shape::Record(Record { size: 8, align: 8, fields: vec![number("", Number::I64, 0)], ..Record::default() }));
-    for (number, label, shape) in [(50, "table", table), (51, "heading", heading)] {
-        let kind = kinds.use_kind(Name::new(LIBRARY, number), label);
+    for (number, name, shape) in [(50, "table", table), (51, "heading", heading)] {
+        let kind = kinds.use_kind(Identity::new(LIBRARY, number), name);
         kinds.describe(kind, 0, Reads::Shape(shape));
     }
-    let relation = kinds.use_relation(Name::new(LIBRARY, 60), "row-of");
+    let relation = kinds.use_relation(Identity::new(LIBRARY, 60), "row-of");
     kinds.describe_relation(relation, Reads::Shape(one.unwrap()));
     source
 }
@@ -176,7 +176,7 @@ fn a_text_adds_moves_restates_and_takes_away() {
     let want = TABLE.replace("--> @rows", "--> n1").replace("@rows", "n1").replace("@title", "n2").replace("0x00ff", "0x00ff   n3");
     assert_eq!(text, want);
 
-    // One row changed is that row's bytes, and a column that is left out has its usual value.
+    // One row changed is that row's bytes, and a column that is left out has its default.
     let rows = "table  {columns 3} [flag, id]   n1\n  | true, 1\n  | false, 2";
     put(&mut source, rows, &[], false).unwrap();
     assert!(shown(&source, Id::new(1), WHOLE).contains("| 2, 7, false"));
@@ -262,7 +262,7 @@ fn a_long_body_stays_when_the_text_says_how_long_it_is() {
         Field::body("cells", Type::List(Box::new(Type::Number(Number::U8)))),
     ];
     let shape = source.kinds.add_shape(Shape::Record(Record { size: 4, align: 4, fields, ..Record::default() })).unwrap();
-    let picture = source.kinds.use_kind(Name::new(LIBRARY, 50), "picture");
+    let picture = source.kinds.use_kind(Identity::new(LIBRARY, 50), "picture");
     source.kinds.describe(picture, 0, Reads::Shape(shape));
     for length in [100, 3_000_000] {
         let cells = chance.bytes(length);
@@ -287,12 +287,12 @@ fn kinds_come_from_another_source_and_two_of_one_name_are_told_apart() {
     let text = "folder n0\n  ...\n  heading {level 1} \"Plan\"\n  record {} \"Place\" @place\n  field {holds f32} \"x\"\n    --holds--> @place";
     assert!(refused(&source, text).contains("no kind `heading`"));
     put(&mut source, text, &[&other], false).unwrap();
-    let kinds: Vec<&str> = source.children(root).map(|id| source.kinds.kind(source.kind(id).unwrap()).label.as_str()).collect();
+    let kinds: Vec<&str> = source.children(root).map(|id| source.kinds.kind(source.kind(id).unwrap()).name.as_str()).collect();
     assert_eq!(kinds, ["heading", "record", "field"]);
     assert_eq!(own::kind(&source, Id::new(2)), own::RECORD);
 
     // Another library has a kind called `folder` too.
-    let more = source.kinds.use_kind(Name::new(own::LIBRARY, 900), "folder");
+    let more = source.kinds.use_kind(Identity::new(own::LIBRARY, 900), "folder");
     source.kinds.describe(more, 0, source.kinds.kind(FOLDER).reads);
     source.add_last(root, more, b"the other").unwrap();
     let text = shown(&source, root, WHOLE);
@@ -307,12 +307,12 @@ fn a_text_reads_the_parts_it_is_about_and_leaves_the_rest() {
     let (source, _) = common::made(60_000, &mut chance);
     let bytes = file::write(&source, How::default()).unwrap();
     let (mut file, mut partly) = File::from_bytes(bytes).unwrap();
-    let parts = partly.unread_parts().count();
+    let chunks = partly.unread_parts().count();
     let of_text = source.walk(source.root()).filter(|&id| source.kind(id) == Some(FOLDER) && source.children(id).len() == 0);
     let id = of_text.last().unwrap();
     put(&mut partly, &format!("folder \"one word\" {id}"), &[], false).unwrap();
     let left = partly.unread_parts().count();
-    assert!(parts > 5 && left + 1 >= parts && left > 0, "{left} of {parts}");
+    assert!(chunks > 5 && left + 1 >= chunks && left > 0, "{left} of {chunks}");
     file.save(&mut partly, How::default()).unwrap();
     assert!(partly.is_partly_read());
     let mut want = source.clone();

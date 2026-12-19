@@ -5,8 +5,8 @@
 
 mod bytes;
 mod compare;
-mod file;
 mod graft;
+mod journal;
 mod merge;
 mod payload;
 pub mod regions;
@@ -17,8 +17,8 @@ use crate::{Id, hex};
 pub use bytes::Known;
 pub(crate) use compare::among;
 pub use compare::between;
-pub use file::{Changes, Over};
 pub use graft::graft;
+pub use journal::{Journal, Over};
 pub use merge::{Decision, How, Merged, What, merge};
 use std::fmt;
 
@@ -181,10 +181,10 @@ impl Change {
             }
             Change::Say { of, about } => {
                 let before = source.kinds.about(*of).clone();
-                if before.name != about.name {
-                    return Err(Refused(format!("`{}` can't be said of `{}`, which is another", about.label, before.label)));
+                if before.identity != about.identity {
+                    return Err(Refused(format!("`{}` can't be said of `{}`, which is another", about.name, before.name)));
                 }
-                source.say(*of, &about.label, about.facts, about.reads);
+                source.say(*of, &about.name, about.facts, about.reads);
                 Change::Say { of: *of, about: Box::new(before) }
             }
         }])
@@ -238,7 +238,7 @@ impl fmt::Display for Change {
                 write!(f, "connect {id} to {target} {}, relation {} {}", at(place), relation.0, hex(data))
             }
             Change::Disconnect { id, place } => write!(f, "disconnect {id} at {place}"),
-            Change::Say { about, .. } => write!(f, "say something else of `{}`", about.label),
+            Change::Say { about, .. } => write!(f, "say something else of `{}`", about.name),
         }
     }
 }

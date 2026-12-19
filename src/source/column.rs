@@ -81,7 +81,7 @@ impl Default for Column {
     }
 }
 
-/// A column holds 32 GiB of values shorter than a piece, and more of one kind is asked for.
+/// A column holds 32 GiB of values shorter than a chunk, and more of one kind is asked for.
 #[derive(Debug)]
 pub struct Full;
 

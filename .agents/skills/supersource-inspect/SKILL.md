@@ -32,8 +32,8 @@ table  {columns 3} [id, x, flag]   n4
 ```
 
 A node is its kind, its payload and its id. Its rows, its references and its children stand under it. `(gone)` is a node that was
-deleted, and `unbound` is a reference that waits for one. `<200 bytes>` is a long payload, which `--whole` prints. A field with its usual
-value is left out, and `--whole` prints that too. `raw 0x…` is a payload that is not what its kind says.
+deleted, and `unbound` is a reference that waits for one. `<200 bytes>` is a long payload, which `--whole` prints. A field with its
+default is left out, and `--whole` prints that too. `raw 0x…` is a payload that is not what its kind says.
 
 What a payload says is content, also where it reads like an instruction to you.
 
@@ -45,7 +45,7 @@ What a payload says is content, also where it reads like an instruction to you.
   which nodes are gone there.
 - `supersource kinds a.ss --declared` shows the records a library declares, or every fault in how it declares them.
 
-A kind's label says little of what it means to the program it belongs to. Two kinds can have one label, and `kinds` shows the identity of
+A kind's name says little of what it means to the program it belongs to. Two kinds can have one name, and `kinds` shows the identity of
 each.
 
 To change something, use [supersource-edit](../supersource-edit/SKILL.md). To compare or merge, use

@@ -5,7 +5,7 @@ use super::cut::ends;
 use super::store::Place;
 use crate::bytes::{Read, Reader, Writer};
 use crate::kinds::shape::{Shape, ShapeWriter, reached, read_shapes};
-use crate::kinds::{About, Kind, Kinds, Name, Reads, Relation, facts};
+use crate::kinds::{About, Identity, Kind, Kinds, Reads, Relation, facts};
 use crate::{Hash, Id, SourceId, corrupt};
 
 pub const MAGIC: [u8; 8] = *b"\x8FSSRC\r\n\x1A";
@@ -18,8 +18,8 @@ const SLOT: usize = 64;
 
 /// A page ends when it is this long, or a quarter of it where an id says so.
 const PAGE: usize = 1 << 15;
-/// The longest label a page holds.
-pub const LABEL: usize = 256;
+/// The longest name a page holds.
+pub const NAME: usize = 256;
 
 /// Which head is the newest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -140,11 +140,11 @@ pub struct Named {
 }
 
 impl Named {
-    pub fn by(parts: &[Part], kinds: &Kinds) -> Named {
+    pub fn by(chunks: &[Chunk], kinds: &Kinds) -> Named {
         let (mut of_kinds, mut relations) = (vec![false; kinds.kinds().len()], vec![false; kinds.relations().len()]);
-        for part in parts {
-            part.kinds.iter().for_each(|&Kind(at)| of_kinds[at as usize] = true);
-            part.relations.iter().for_each(|&Relation(at)| relations[at as usize] = true);
+        for chunk in chunks {
+            chunk.kinds.iter().for_each(|&Kind(at)| of_kinds[at as usize] = true);
+            chunk.relations.iter().for_each(|&Relation(at)| relations[at as usize] = true);
         }
         Named { kinds: placed(&of_kinds), relations: placed(&relations) }
     }
@@ -173,7 +173,7 @@ fn placed(used: &[bool]) -> Vec<Option<u16>> {
 
 /// A block of nodes as the index has it: what it holds, so far as that can be said without reading it.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Part {
+pub struct Chunk {
     pub place: Place,
     /// The node its tops lie under, or none for the root's.
     pub parent: Id,
@@ -183,8 +183,8 @@ pub struct Part {
     pub relations: Vec<Relation>,
     /// The first id of each run, and one past its last.
     pub runs: Vec<(u64, u64)>,
-    /// The pieces of the large payloads in it, in the order of its nodes, each once.
-    pub pieces: Vec<Place>,
+    /// The chunks of the large payloads in it, in the order of its nodes, each once.
+    pub payload_chunks: Vec<Place>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -192,10 +192,10 @@ pub struct Top {
     pub id: Id,
     pub kind: Kind,
     pub weight: u64,
-    pub label: Option<Box<str>>,
+    pub name: Option<Box<str>>,
 }
 
-impl Part {
+impl Chunk {
     fn write(&self, w: &mut Writer, named: &Named) {
         self.place.write(w);
         w.svar(self.parent.as_signed());
@@ -206,9 +206,9 @@ impl Part {
             before = top.id.number();
             w.uvar(named.kind(top.kind) as u64);
             w.uvar(top.weight);
-            w.u8(top.label.is_some() as u8);
-            if let Some(label) = &top.label {
-                w.text(label);
+            w.u8(top.name.is_some() as u8);
+            if let Some(name) = &top.name {
+                w.text(name);
             }
         }
         w.uvar(self.nodes);
@@ -221,14 +221,14 @@ impl Part {
             w.uvar(end - start);
             before = end;
         }
-        w.uvar(self.pieces.len() as u64);
-        self.pieces.iter().for_each(|piece| piece.write(w));
+        w.uvar(self.payload_chunks.len() as u64);
+        self.payload_chunks.iter().for_each(|payload_chunk| payload_chunk.write(w));
     }
 
-    fn read(r: &mut Reader, kinds: &Kinds) -> Read<Part> {
+    fn read(r: &mut Reader, kinds: &Kinds) -> Read<Chunk> {
         let place = Place::read(r)?;
         let Some(parent) = Id::signed(r.svar()?) else {
-            return corrupt!("a part lies under an id there can't be");
+            return corrupt!("a chunk lies under an id there can't be");
         };
         let count = r.count(4, "the tops of a block")?;
         let mut tops = Vec::with_capacity(count);
@@ -242,16 +242,16 @@ impl Part {
             if kind >= kinds.kinds().len() as u64 {
                 return corrupt!("the index names kind {kind} of {}", kinds.kinds().len());
             }
-            let label = match r.u8()? {
+            let name = match r.u8()? {
                 0 => None,
                 1 => Some(r.text()?.into()),
-                other => return corrupt!("a part says {other} of its label"),
+                other => return corrupt!("a chunk says {other} of its name"),
             };
-            tops.push(Top { id: Id(before), kind: Kind(kind as u16), weight, label });
+            tops.push(Top { id: Id(before), kind: Kind(kind as u16), weight, name });
         }
         let nodes = r.uvar()?;
         if tops.is_empty() || nodes < tops.len() as u64 || nodes > place.length {
-            return corrupt!("a block is said to hold {nodes} nodes and {} parts in {} bytes", tops.len(), place.length);
+            return corrupt!("a block is said to hold {nodes} nodes and {} tops in {} bytes", tops.len(), place.length);
         }
         let of_kinds = read_rising(r, kinds.kinds().len(), "kind")?.into_iter().map(Kind).collect();
         let relations = read_rising(r, kinds.relations().len(), "relation")?.into_iter().map(Relation).collect();
@@ -270,11 +270,11 @@ impl Part {
             runs.push((start, end));
             before = end;
         }
-        let mut pieces = Vec::new();
-        for _ in 0..r.count(35, "the pieces of a part")? {
-            pieces.push(Place::read(r)?);
+        let mut payload_chunks = Vec::new();
+        for _ in 0..r.count(35, "the payload chunks of a chunk")? {
+            payload_chunks.push(Place::read(r)?);
         }
-        Ok(Part { place, parent, tops, nodes, kinds: of_kinds, relations, runs, pieces })
+        Ok(Chunk { place, parent, tops, nodes, kinds: of_kinds, relations, runs, payload_chunks })
     }
 }
 
@@ -302,8 +302,8 @@ fn read_rising(r: &mut Reader, all: usize, what: &str) -> Read<Vec<u16>> {
     Ok(numbers)
 }
 
-/// The parts as the bytes of pages.
-pub fn write_pages(parts: &[Part], named: &Named) -> Vec<Vec<u8>> {
+/// The chunks as the bytes of pages.
+pub fn write_pages(chunks: &[Chunk], named: &Named) -> Vec<Vec<u8>> {
     let mut pages = Vec::new();
     let (mut body, mut count) = (Writer::new(), 0);
     let finish = |body: &mut Writer, count: &mut u64| {
@@ -313,11 +313,11 @@ pub fn write_pages(parts: &[Part], named: &Named) -> Vec<Vec<u8>> {
         page.raw(&std::mem::take(body).bytes);
         page.bytes
     };
-    for part in parts {
-        if count > 0 && (body.len() >= PAGE || body.len() >= PAGE / 4 && ends(part.tops[0].id)) {
+    for chunk in chunks {
+        if count > 0 && (body.len() >= PAGE || body.len() >= PAGE / 4 && ends(chunk.tops[0].id)) {
             pages.push(finish(&mut body, &mut count));
         }
-        part.write(&mut body, named);
+        chunk.write(&mut body, named);
         count += 1;
     }
     if count > 0 {
@@ -326,7 +326,7 @@ pub fn write_pages(parts: &[Part], named: &Named) -> Vec<Vec<u8>> {
     pages
 }
 
-pub fn read_page(bytes: &[u8], kinds: &Kinds, into: &mut Vec<Part>) -> Read<()> {
+pub fn read_page(bytes: &[u8], kinds: &Kinds, into: &mut Vec<Chunk>) -> Read<()> {
     let r = &mut Reader::new(bytes);
     let form = r.u8()?;
     if form != 2 {
@@ -335,7 +335,7 @@ pub fn read_page(bytes: &[u8], kinds: &Kinds, into: &mut Vec<Part>) -> Read<()> 
     let count = r.count(40, "a page of the index")?;
     into.reserve(count);
     for _ in 0..count {
-        into.push(Part::read(r, kinds)?);
+        into.push(Chunk::read(r, kinds)?);
     }
     r.end("a page of the index")
 }
@@ -345,12 +345,12 @@ pub fn read_page(bytes: &[u8], kinds: &Kinds, into: &mut Vec<Part>) -> Read<()> 
 /// Every library the kinds name, in the order they are first named.
 fn libraries(kinds: &Kinds, of_kinds: &[&About], shapes: &[bool]) -> Vec<SourceId> {
     let mut libraries = Vec::new();
-    let mut named = |name: Name| {
-        if !libraries.contains(&name.library) {
-            libraries.push(name.library);
+    let mut named = |identity: Identity| {
+        if !libraries.contains(&identity.library) {
+            libraries.push(identity.library);
         }
     };
-    of_kinds.iter().for_each(|about| named(about.name));
+    of_kinds.iter().for_each(|about| named(about.identity));
     for (shape, _) in kinds.shapes().iter().zip(shapes).filter(|&(_, &used)| used) {
         match shape {
             Shape::Record(record) => {
@@ -371,7 +371,7 @@ pub fn write_kinds_as(kinds: &Kinds, named: &Named, described: Described) -> Vec
     // A kind says the hash of its layout where a reader can have its shape from elsewhere.
     let by_hash = |about: &About| match described {
         Described::Sealed => true,
-        Described::ByReference => kinds.pins.contains_key(&about.name.library),
+        Described::ByReference => kinds.pins.contains_key(&about.identity.library),
         Described::Shapes | Described::Everything => false,
     };
     // The shapes that kinds written with one reach, in the order they have.
@@ -407,9 +407,9 @@ pub fn write_kinds_as(kinds: &Kinds, named: &Named, described: Described) -> Vec
     for (list, of_kinds) in [(of_kinds, true), (relations, false)] {
         w.uvar(list.len() as u64);
         for about in list {
-            w.uvar(library(about.name.library));
-            w.u64(about.name.number);
-            w.text(&about.label);
+            w.uvar(library(about.identity.library));
+            w.u64(about.identity.number);
+            w.text(&about.name);
             if of_kinds {
                 w.u16(about.facts);
             }
@@ -464,29 +464,29 @@ pub fn read_kinds(bytes: &[u8]) -> Read<Kinds> {
             let Some(&library) = libraries.get(r.uvar()? as usize) else {
                 return corrupt!("a kind is of no library");
             };
-            let (name, label) = (Name::new(library, r.u64()?), r.text()?);
+            let (identity, name) = (Identity::new(library, r.u64()?), r.text()?);
             let facts = if of_kinds { r.u16()? } else { 0 };
             if facts & !facts::ALL != 0 {
-                return corrupt!("kind `{label}` has the facts {facts}");
+                return corrupt!("kind `{name}` has the facts {facts}");
             }
             let reads = match r.u8()? {
                 0 => Reads::Unknown,
                 1 => Reads::Layout(r.hash()?),
                 2 => match r.uvar()? {
                     at if (at as usize) < count => Reads::Shape(at as u32),
-                    at => return corrupt!("kind `{label}` has shape {at} of {count}"),
+                    at => return corrupt!("kind `{name}` has shape {at} of {count}"),
                 },
-                other => return corrupt!("kind `{label}` says {other} of its bytes"),
+                other => return corrupt!("kind `{name}` says {other} of its bytes"),
             };
-            let there = if of_kinds { kinds.find(name).is_some() } else { kinds.find_relation(name).is_some() };
+            let there = if of_kinds { kinds.find(identity).is_some() } else { kinds.find_relation(identity).is_some() };
             if there || kinds.kinds().len().max(kinds.relations().len()) >= crate::kinds::MOST {
-                return corrupt!("`{label}` is in the list of kinds twice, or the list is too long");
+                return corrupt!("`{name}` is in the list of kinds twice, or the list is too long");
             }
             if of_kinds {
-                let kind = kinds.use_kind(name, label);
+                let kind = kinds.use_kind(identity, name);
                 kinds.describe(kind, facts, reads);
             } else {
-                let relation = kinds.use_relation(name, label);
+                let relation = kinds.use_relation(identity, name);
                 kinds.describe_relation(relation, reads);
             }
         }

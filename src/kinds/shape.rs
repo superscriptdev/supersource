@@ -2,7 +2,7 @@
 //! mean, for a payload in a source, a value in memory and a file of another program alike. `FORMAT.md`, "A
 //! shape", has the rules and the bytes.
 
-use super::Name;
+use super::Identity;
 use crate::bytes::{Read, Reader, Writer};
 use crate::{Hash, SourceId, corrupt};
 use std::fmt;
@@ -99,10 +99,10 @@ pub enum Shape {
 
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Record {
-    pub identity: Option<Name>,
+    pub identity: Option<Identity>,
     pub name: String,
     /// Its fields change as one, so a merge takes it whole.
-    pub together: bool,
+    pub atomic: bool,
     /// Any of its fields may be unset. It begins with a bit for each, as `mask` says.
     pub partial: bool,
     pub size: u64,
@@ -119,7 +119,7 @@ impl Record {
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Field {
-    pub identity: Option<Name>,
+    pub identity: Option<Identity>,
     pub name: String,
     pub holds: Type,
     pub offset: u64,
@@ -163,22 +163,22 @@ impl Field {
 pub struct Says {
     /// Its whole number stands for 0 to 1, or -1 to 1 when it has a sign.
     pub normalised: bool,
-    pub usual: Option<Vec<u8>>,
-    pub least: Option<Vec<u8>>,
-    pub greatest: Option<Vec<u8>>,
+    pub default: Option<Vec<u8>>,
+    pub min: Option<Vec<u8>>,
+    pub max: Option<Vec<u8>>,
     /// For a list that is a grid read row by row, the fields that hold its sides.
     pub sides: Vec<u32>,
     pub required: bool,
-    pub retired: bool,
+    pub deprecated: bool,
     pub unit: Option<String>,
     pub note: Option<String>,
     /// Its number in another system, such as a FlatBuffers or Protocol Buffers definition.
-    pub elsewhere: Option<u64>,
+    pub number: Option<u64>,
 }
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Enum {
-    pub identity: Option<Name>,
+    pub identity: Option<Identity>,
     pub name: String,
     pub tag: Number,
     pub size: u64,
@@ -190,7 +190,7 @@ pub struct Enum {
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Case {
-    pub identity: Option<Name>,
+    pub identity: Option<Identity>,
     pub name: String,
     pub value: i64,
     /// The record of the fields it holds.
@@ -207,7 +207,7 @@ impl Shape {
     }
 
     /// Which record or enum it is, when it was declared as a node.
-    pub fn identity(&self) -> Option<Name> {
+    pub fn identity(&self) -> Option<Identity> {
         match self {
             Shape::Record(record) => record.identity,
             Shape::Enum(enum_) => enum_.identity,
@@ -355,7 +355,7 @@ pub(crate) fn check(shape: &Shape, at: usize, shapes: &[Shape], known: usize) ->
                 let wrong = |value: &Option<Vec<u8>>, count: u64| {
                     value.as_ref().is_some_and(|v| single.and_then(|s| s.checked_mul(count)) != Some(v.len() as u64))
                 };
-                if wrong(&says.usual, field.count) || wrong(&says.least, 1) || wrong(&says.greatest, 1) {
+                if wrong(&says.default, field.count) || wrong(&says.min, 1) || wrong(&says.max, 1) {
                     return no(format!("{} is given a value of another size", whose()));
                 }
                 if says.sides.iter().any(|&side| side as usize >= record.fields.len()) {
@@ -444,15 +444,15 @@ fn lay(w: &mut Writer, holds: &Type, layouts: &[Hash]) {
 
 const BODY: u64 = 1;
 const NORMALISED: u64 = 2;
-const USUAL: u64 = 4;
-const LEAST: u64 = 8;
-const GREATEST: u64 = 16;
+const DEFAULT: u64 = 4;
+const MIN: u64 = 8;
+const MAX: u64 = 16;
 const SIDES: u64 = 32;
 const REQUIRED: u64 = 64;
-const RETIRED: u64 = 128;
+const DEPRECATED: u64 = 128;
 const UNIT: u64 = 256;
 const NOTE: u64 = 512;
-const ELSEWHERE: u64 = 1024;
+const NUMBER: u64 = 1024;
 const APART: u64 = 2048;
 
 /// Writes shapes with the libraries they name as places in a list.
@@ -465,7 +465,7 @@ pub(crate) struct ShapeWriter<'a> {
 }
 
 impl ShapeWriter<'_> {
-    fn identity(&self, w: &mut Writer, identity: Option<Name>) {
+    fn identity(&self, w: &mut Writer, identity: Option<Identity>) {
         match identity {
             Some(name) => {
                 w.uvar((self.library)(name.library) + 1);
@@ -481,7 +481,7 @@ impl ShapeWriter<'_> {
                 w.u8(1);
                 self.identity(w, record.identity);
                 w.text(&record.name);
-                w.u8(record.together as u8 | (record.partial as u8) << 1);
+                w.u8(record.atomic as u8 | (record.partial as u8) << 1);
                 w.uvar(record.size);
                 w.u8(record.align);
                 w.uvar(record.fields.len() as u64);
@@ -538,27 +538,27 @@ impl ShapeWriter<'_> {
         for (there, bit) in [
             (field.body, BODY),
             (says.normalised, NORMALISED),
-            (says.usual.is_some(), USUAL),
-            (says.least.is_some(), LEAST),
-            (says.greatest.is_some(), GREATEST),
+            (says.default.is_some(), DEFAULT),
+            (says.min.is_some(), MIN),
+            (says.max.is_some(), MAX),
             (!says.sides.is_empty(), SIDES),
             (says.required, REQUIRED),
-            (says.retired, RETIRED),
+            (says.deprecated, DEPRECATED),
             (unit.is_some(), UNIT),
             (note.is_some(), NOTE),
-            (says.elsewhere.is_some(), ELSEWHERE),
+            (says.number.is_some(), NUMBER),
             (field.apart, APART),
         ] {
             bits |= if there { bit } else { 0 };
         }
         w.uvar(bits);
-        [&says.usual, &says.least, &says.greatest].into_iter().flatten().for_each(|value| w.raw(value));
+        [&says.default, &says.min, &says.max].into_iter().flatten().for_each(|value| w.raw(value));
         if !says.sides.is_empty() {
             w.uvar(says.sides.len() as u64);
             says.sides.iter().for_each(|&side| w.uvar(side as u64));
         }
         [unit, note].into_iter().flatten().for_each(|text| w.text(text));
-        if let Some(number) = says.elsewhere {
+        if let Some(number) = says.number {
             w.uvar(number);
         }
     }
@@ -580,10 +580,10 @@ pub(crate) fn read_shapes(r: &mut Reader, libraries: &[SourceId]) -> Read<Vec<Sh
                 if facts > 3 {
                     return corrupt!("record `{name}` has the facts {facts}");
                 }
-                let (together, partial) = (facts & 1 != 0, facts & 2 != 0);
+                let (atomic, partial) = (facts & 1 != 0, facts & 2 != 0);
                 let (size, align) = (r.uvar()?, r.u8()?);
                 let fields = r.count(6, "a record's fields")?;
-                let mut record = Record { identity, name, together, partial, size, align, fields: Vec::with_capacity(fields) };
+                let mut record = Record { identity, name, atomic, partial, size, align, fields: Vec::with_capacity(fields) };
                 for _ in 0..fields {
                     let field = read_field(r, libraries, &shapes)?;
                     record.fields.push(field);
@@ -619,13 +619,13 @@ fn shape_at(at: u64) -> Read<u32> {
     if at >= u32::MAX as u64 { corrupt!("there is no shape {at}") } else { Ok(at as u32) }
 }
 
-fn read_identity(r: &mut Reader, libraries: &[SourceId]) -> Read<Option<Name>> {
+fn read_identity(r: &mut Reader, libraries: &[SourceId]) -> Read<Option<Identity>> {
     let library = r.uvar()?;
     if library == 0 {
         return Ok(None);
     }
     match libraries.get(library as usize - 1) {
-        Some(&library) => Ok(Some(Name { library, number: r.uvar()? })),
+        Some(&library) => Ok(Some(Identity { library, number: r.uvar()? })),
         None => corrupt!("an identity names library {library} of {}", libraries.len()),
     }
 }
@@ -662,7 +662,7 @@ fn read_field(r: &mut Reader, libraries: &[SourceId], before: &[Shape]) -> Read<
             _ => corrupt!("field `{name}` is given a value and has no size for it"),
         }
     };
-    let (usual, least, greatest) = (value(has(USUAL), count)?, value(has(LEAST), 1)?, value(has(GREATEST), 1)?);
+    let (default, min, max) = (value(has(DEFAULT), count)?, value(has(MIN), 1)?, value(has(MAX), 1)?);
     let mut sides = Vec::new();
     if has(SIDES) {
         for _ in 0..r.count(1, "a grid's sides")? {
@@ -674,18 +674,18 @@ fn read_field(r: &mut Reader, libraries: &[SourceId], before: &[Shape]) -> Read<
     }
     let unit = if has(UNIT) { Some(r.text()?.to_string()) } else { None };
     let note = if has(NOTE) { Some(r.text()?.to_string()) } else { None };
-    let elsewhere = if has(ELSEWHERE) { Some(r.uvar()?) } else { None };
+    let number = if has(NUMBER) { Some(r.uvar()?) } else { None };
     let says = Says {
         normalised: has(NORMALISED),
-        usual,
-        least,
-        greatest,
+        default,
+        min,
+        max,
         sides,
         required: has(REQUIRED),
-        retired: has(RETIRED),
+        deprecated: has(DEPRECATED),
         unit,
         note,
-        elsewhere,
+        number,
     };
     Ok(Field { identity, name, holds, offset, count, body: has(BODY), apart: has(APART), says })
 }
@@ -708,16 +708,16 @@ mod tests {
     #[test]
     fn a_shape_comes_back_as_it_was_written() {
         let library = SourceId([7; 16]);
-        let name = |number| Some(Name { library, number });
+        let identity = |number| Some(Identity { library, number });
         let enum_ = Shape::Enum(Enum {
-            identity: name(4),
+            identity: identity(4),
             name: "Fill".into(),
             tag: Number::U8,
             size: 12,
             align: 4,
             room: 4,
             cases: vec![
-                Case { identity: name(5), name: "none".into(), value: 0, record: None },
+                Case { identity: identity(5), name: "none".into(), value: 0, record: None },
                 Case { identity: None, name: "at".into(), value: -1, record: Some(0) },
             ],
         });
@@ -727,18 +727,18 @@ mod tests {
         wide.count = 2;
         wide.says = Says {
             normalised: true,
-            usual: Some(vec![1, 0, 2, 0]),
-            least: Some(vec![0, 0]),
-            greatest: Some(vec![9, 0]),
+            default: Some(vec![1, 0, 2, 0]),
+            min: Some(vec![0, 0]),
+            max: Some(vec![9, 0]),
             required: true,
-            elsewhere: Some(3),
+            number: Some(3),
             ..Says::default()
         };
         let children = Field::new("children", Type::List(Box::new(Type::Shape(2))), 0);
         let record = Shape::Record(Record {
-            identity: name(9),
+            identity: identity(9),
             name: "Tree".into(),
-            together: true,
+            atomic: true,
             partial: false,
             size: 16,
             align: 4,
@@ -763,7 +763,7 @@ mod tests {
         let mut noted = point();
         if let Shape::Record(record) = &mut noted {
             record.name = "Place".into();
-            record.identity = Some(Name::new(SourceId([1; 16]), 3));
+            record.identity = Some(Identity::new(SourceId([1; 16]), 3));
             record.fields[0].says.note = Some("From the left.".into());
         }
         let mut turned = point();
@@ -794,7 +794,7 @@ mod tests {
         assert!(refused(&|r| r.fields[0].count = u64::MAX));
         assert!(refused(&|r| r.fields[0].holds = Type::Shape(0)));
         assert!(refused(&|r| r.fields[0].holds = Type::Shape(1)));
-        assert!(refused(&|r| r.fields[0].says.usual = Some(vec![0; 3])));
+        assert!(refused(&|r| r.fields[0].says.default = Some(vec![0; 3])));
         assert!(refused(&|r| r.fields.push(Field::body("b", Type::Number(Number::I8)))));
         assert!(refused(&|r| r.fields.extend([Field::body("b", Type::Text), Field::body("c", Type::Text)])));
         assert!(!refused(&|r| r.fields.push(Field::body("b", Type::Text))));

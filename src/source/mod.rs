@@ -18,15 +18,15 @@ use column::Column;
 use ids::Ids;
 pub(crate) use ids::NO_ROW;
 pub use incoming::Incoming;
-pub(crate) use large::Piece;
+pub(crate) use large::PayloadChunk;
 pub use large::{Large, Lost};
 use std::collections::HashMap;
 use std::fmt;
 
-/// A payload longer than this is kept in pieces.
+/// A payload longer than this is kept in chunks.
 pub const LARGE: usize = 1 << 16;
-/// How long each piece of a large payload is, but for the last.
-pub const PIECE: usize = 1 << 20;
+/// How long each chunk of a large payload is, but for the last.
+pub const CHUNK: usize = 1 << 20;
 /// The most bytes a reference carries.
 pub const MOST_DATA: usize = u16::MAX as usize;
 
@@ -76,7 +76,7 @@ mod flag {
     pub const LINKS_TIGHT: u16 = 4;
     /// Its value is the place of a large payload.
     pub const LARGE: u16 = 8;
-    /// Its part of the file is not read yet, so only its id, kind, label and parent are known.
+    /// Its chunk of the file is not read yet, so only its id, kind, name and parent are known.
     pub const APART: u16 = 16;
 }
 
@@ -116,7 +116,7 @@ impl Payload<'_> {
     }
 }
 
-/// Two payloads are the same when their bytes are. Large ones are told apart by the hashes of their pieces.
+/// Two payloads are the same when their bytes are. Large ones are told apart by the hashes of their chunks.
 impl PartialEq for Payload<'_> {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
@@ -127,7 +127,7 @@ impl PartialEq for Payload<'_> {
     }
 }
 
-/// A payload that lies in no source. A large one shares its pieces with the source it came from.
+/// A payload that lies in no source. A large one shares its chunks with the source it came from.
 #[derive(Clone, PartialEq)]
 pub enum Content {
     Small(Box<[u8]>),
@@ -173,18 +173,18 @@ pub struct Reference<'a> {
 pub enum Held {
     /// The node is here.
     Here,
-    /// It lies in a part of the file that is not read yet.
+    /// It lies in a chunk of the file that is not read yet.
     NotRead,
     /// There is no such node. It was deleted, or never was.
     Gone,
 }
 
-/// Which ids lie in parts of a file that are not read yet.
+/// Which ids lie in chunks of a file that are not read yet.
 #[derive(Clone, Default)]
 pub(crate) struct Unread {
-    /// The first id, one past the last, and the part, by rising id.
+    /// The first id, one past the last, and the chunk, by rising id.
     pub runs: Vec<(u64, u64, u32)>,
-    pub parts: Vec<bool>,
+    pub chunks: Vec<bool>,
     /// What an unread top is called and what it weighs, by row.
     pub tops: HashMap<u32, (Option<Box<str>>, u64)>,
     /// Where they are read from.
@@ -192,10 +192,10 @@ pub(crate) struct Unread {
 }
 
 impl Unread {
-    pub fn part_of(&self, id: Id) -> Option<u32> {
+    pub fn chunk_of(&self, id: Id) -> Option<u32> {
         let after = self.runs.partition_point(|&(start, ..)| start <= id.number());
-        let &(_, end, part) = self.runs.get(after.checked_sub(1)?)?;
-        (id.number() < end && self.parts[part as usize]).then_some(part)
+        let &(_, end, chunk) = self.runs.get(after.checked_sub(1)?)?;
+        (id.number() < end && self.chunks[chunk as usize]).then_some(chunk)
     }
 }
 
@@ -297,7 +297,7 @@ impl Source {
 
     pub fn held(&self, id: Id) -> Held {
         match self.row(id) {
-            NO_ROW if id.is_some() && self.unread.part_of(id).is_some() => Held::NotRead,
+            NO_ROW if id.is_some() && self.unread.chunk_of(id).is_some() => Held::NotRead,
             NO_ROW => Held::Gone,
             row if self.rows[row as usize].flags & flag::APART != 0 => Held::NotRead,
             _ => Held::Here,
@@ -313,7 +313,7 @@ impl Source {
         self.rows.get(self.row(id) as usize)
     }
 
-    /// The node's kind, or `None` when there is no such node here. A node whose part is not read yet has one.
+    /// The node's kind, or `None` when there is no such node here. A node whose chunk is not read yet has one.
     pub fn kind(&self, id: Id) -> Option<Kind> {
         self.here(id).map(|row| row.kind)
     }
@@ -375,7 +375,7 @@ impl Source {
         u32::from_le_bytes(at[..4].try_into().unwrap()) as usize
     }
 
-    /// Whether any node has a payload in pieces.
+    /// Whether any node has a payload in chunks.
     pub(crate) fn has_large(&self) -> bool {
         !self.large.is_empty()
     }
@@ -384,9 +384,9 @@ impl Source {
         self.rows[row as usize].flags & flag::APART != 0
     }
 
-    /// What the node is called where its kind holds text: its payload, or what the file's index says of a node whose part is
+    /// What the node is called where its kind holds text: its payload, or what the file's index says of a node whose chunk is
     /// not read yet.
-    pub fn label(&self, id: Id) -> Option<&str> {
+    pub fn name(&self, id: Id) -> Option<&str> {
         let row = self.row(id);
         if row == NO_ROW {
             return None;
@@ -420,15 +420,15 @@ impl Source {
     }
 
     /// Says something else of a kind or a relation. Its nodes count as changed, since their bytes read in another way.
-    pub fn say(&mut self, of: Of, label: &str, facts: u16, reads: Reads) {
+    pub fn say(&mut self, of: Of, name: &str, facts: u16, reads: Reads) {
         match of {
             Of::Kind(kind) => {
-                self.kinds.rename(kind, label);
+                self.kinds.rename(kind, name);
                 self.kinds.describe(kind, facts, reads);
                 self.touch_kind(kind);
             }
             Of::Relation(relation) => {
-                self.kinds.rename_relation(relation, label);
+                self.kinds.rename_relation(relation, name);
                 self.kinds.describe_relation(relation, reads);
                 self.clock += 1;
             }
@@ -463,9 +463,9 @@ impl Source {
         (kinds, (0..relations.len() as u16).filter(move |&at| relations[at as usize]).map(Relation))
     }
 
-    /// Whether parts of the file it came from are not read yet.
+    /// Whether chunks of the file it came from are not read yet.
     pub fn is_partly_read(&self) -> bool {
-        self.unread.parts.contains(&true)
+        self.unread.chunks.contains(&true)
     }
 
     /// A node and everything under it, each before its children.
@@ -474,7 +474,7 @@ impl Source {
         Walk { source: self, left: if row == NO_ROW { Vec::new() } else { vec![row] } }
     }
 
-    /// The bytes of memory the tables take, without the pieces of large payloads.
+    /// The bytes of memory the tables take, without the payload chunks.
     pub fn memory(&self) -> usize {
         self.rows.capacity() * size_of::<Row>()
             + self.ids.capacity() * size_of::<Id>()
@@ -508,7 +508,7 @@ impl Source {
         self.add_content(id, parent, place, kind, Payload::Small(payload))
     }
 
-    /// The same, with a payload that may be in pieces.
+    /// The same, with a payload that may be in chunks.
     pub fn add_content(&mut self, id: Id, parent: Id, place: usize, kind: Kind, payload: Payload) -> Result<Id, Refused> {
         if id.number() > Id::MOST {
             refuse!("the source has given out every id there is");
@@ -594,11 +594,11 @@ impl Source {
         self.set_content(id, Payload::Small(payload))
     }
 
-    /// The same, with a payload that may be in pieces.
+    /// The same, with a payload that may be in chunks.
     pub fn set_content(&mut self, id: Id, payload: Payload) -> Result<(), Refused> {
         let row = self.to_edit(id)?;
         let Row { kind, slot, flags, .. } = self.rows[row as usize];
-        if let Some(large) = in_pieces(payload) {
+        if let Some(large) = in_chunks(payload) {
             if flags & flag::LARGE != 0 {
                 let at = self.large_at(&self.rows[row as usize]);
                 self.large[at] = large;
@@ -619,7 +619,7 @@ impl Source {
         Ok(())
     }
 
-    /// Puts `bytes` in place of `count` bytes at `at`. In a large payload, one that keeps its length takes the pieces it
+    /// Puts `bytes` in place of `count` bytes at `at`. In a large payload, one that keeps its length takes the chunks it
     /// touches and leaves the others where they are.
     pub fn splice(&mut self, id: Id, at: u64, count: u64, bytes: &[u8]) -> Result<(), Refused> {
         let row = self.to_edit(id)?;
@@ -741,7 +741,7 @@ impl Source {
             }
             _ => {
                 flags = flag::LIVE | flag::LARGE;
-                place = self.keep_large(in_pieces(payload).unwrap());
+                place = self.keep_large(in_chunks(payload).unwrap());
                 &place
             }
         };
@@ -824,11 +824,11 @@ impl Source {
         self.links.reserve(links);
     }
 
-    /// A row for a node whose part is not read yet.
-    pub(crate) fn stand_in(&mut self, id: Id, kind: Kind, parent: u32, label: Option<&str>, weight: u64) -> Result<u32, Refused> {
+    /// A row for a node whose chunk is not read yet.
+    pub(crate) fn stand_in(&mut self, id: Id, kind: Kind, parent: u32, name: Option<&str>, weight: u64) -> Result<u32, Refused> {
         let row = self.new_row(id, kind, parent)?;
         self.rows[row as usize].flags |= flag::APART;
-        self.unread.tops.insert(row, (label.map(Into::into), weight));
+        self.unread.tops.insert(row, (name.map(Into::into), weight));
         Ok(row)
     }
 
@@ -919,7 +919,7 @@ impl Source {
     /// in the order its nodes come in the source. No id changes.
     pub fn tidy(&mut self) -> Result<(), Refused> {
         if self.is_partly_read() {
-            refuse!("parts of the source are not read yet");
+            refuse!("chunks of the source are not read yet");
         }
         let mut new = Source::new(self.id);
         std::mem::swap(&mut new.tag, &mut self.tag);
@@ -951,8 +951,8 @@ impl Source {
     }
 }
 
-/// A payload as pieces, when it is long enough to lie in them.
-fn in_pieces(payload: Payload) -> Option<Large> {
+/// A payload as chunks, when it is long enough to lie in them.
+fn in_chunks(payload: Payload) -> Option<Large> {
     match payload {
         Payload::Small(bytes) if bytes.len() > LARGE => Some(Large::of(bytes)),
         Payload::Small(_) => None,

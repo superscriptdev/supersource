@@ -5,7 +5,7 @@ use super::{Kinds, Reads};
 
 impl Kinds {
     /// Bytes that read one way as they are when read another, field by field. Two fields are one when both say the same
-    /// identity, or have the same name where either says none. A new field has its usual value, and what a field that is gone
+    /// identity, or have the same name where either says none. A new field has its default, and what a field that is gone
     /// held goes with it. `None` when a value has no place in the other, or when nothing says how one of the two reads.
     pub fn convert(&self, from: Reads, to: Reads, bytes: &[u8]) -> Option<Vec<u8>> {
         if self.layout_of(from) == self.layout_of(to) {
@@ -71,8 +71,8 @@ impl Kinds {
             let (start, size) = (field.offset as usize, size as usize);
             let old = was.fields.iter().position(|old| !old.body && !old.is_apart() && is_one(old, field));
             let Some(old) = old.filter(|&old| !was.partial || is_set(bytes, old)) else {
-                if let Some(usual) = field.says.usual.as_ref().filter(|_| !now.partial) {
-                    into[start..start + usual.len()].copy_from_slice(usual);
+                if let Some(default) = field.says.default.as_ref().filter(|_| !now.partial) {
+                    into[start..start + default.len()].copy_from_slice(default);
                 }
                 continue;
             };
@@ -135,7 +135,7 @@ mod tests {
         let number = |name: &str, number, at| Field::new(name, Type::Number(number), at);
         let was = vec![number("x", Number::I16, 0), number("gone", Number::U8, 2), Field::body("name", Type::Text)];
         let mut width = number("width", Number::F32, 4);
-        width.says.usual = Some(2f32.to_le_bytes().to_vec());
+        width.says.default = Some(2f32.to_le_bytes().to_vec());
         let now = vec![Field::body("name", Type::Text), width, number("x", Number::I64, 8)];
         let part = vec![number("width", Number::F32, 4), number("x", Number::I32, 8), Field::body("name", Type::Text)];
         let record = |size, align, partial, fields| Record { size, align, partial, fields, ..Record::default() };
@@ -144,7 +144,7 @@ mod tests {
         let new = [[0, 0, 0, 0].as_slice(), &2f32.to_le_bytes(), &(-2i64).to_le_bytes(), b"door"].concat();
         assert_eq!(kinds.convert(Reads::Shape(0), Reads::Shape(1), &old), Some(new));
 
-        // Into a record whose fields may be unset, what was not there is unset, and it comes back as its usual value.
+        // Into a record whose fields may be unset, what was not there is unset, and it comes back as its default.
         let part = kinds.convert(Reads::Shape(0), Reads::Shape(2), &old).unwrap();
         assert_eq!(part, [[0b110, 0, 0, 0, 0, 0, 0, 0, 0xFE, 0xFF, 0xFF, 0xFF].as_slice(), b"door"].concat());
         let back = kinds.convert(Reads::Shape(2), Reads::Shape(1), &part);

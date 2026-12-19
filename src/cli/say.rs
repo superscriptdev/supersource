@@ -4,7 +4,7 @@ use crate::change::Change;
 use crate::kinds::shape::{Field, Shape, Type};
 use crate::kinds::{About, Kinds, Reads, facts};
 use crate::source::{Content, Payload};
-use crate::text::{Labels, name, one, print, quote};
+use crate::text::{Names, name, one, print, quote};
 use crate::{Id, Source};
 
 /// The most letters of a payload on a line.
@@ -16,13 +16,13 @@ pub fn shorter(text: &str, most: usize) -> String {
 
 pub fn kind(kinds: &Kinds, kind: crate::Kind) -> String {
     let mut line = String::new();
-    Labels::of(kinds).kind(&mut line, kind, None);
+    Names::of(kinds).kind(&mut line, kind, None);
     line
 }
 
 fn relation(kinds: &Kinds, relation: crate::Relation) -> String {
     let mut line = String::new();
-    Labels::of(kinds).relation(&mut line, relation);
+    Names::of(kinds).relation(&mut line, relation);
     line
 }
 
@@ -45,8 +45,8 @@ pub fn around(source: &Source, id: Id) -> String {
     let mut names: Vec<String> = Vec::new();
     let mut above = source.parent(id);
     while above.is_some() && above != source.root() {
-        if let Some(label) = label(source, above).filter(|label| names.last() != Some(label)) {
-            names.push(label);
+        if let Some(name) = called(source, above).filter(|name| names.last() != Some(name)) {
+            names.push(name);
         }
         above = source.parent(above);
     }
@@ -55,8 +55,8 @@ pub fn around(source: &Source, id: Id) -> String {
 }
 
 /// What a node is called, when it holds a line of text that begins like a name, or has a node of text in it that does.
-pub fn label(source: &Source, id: Id) -> Option<String> {
-    let of = |id: Id| source.label(id).filter(|text| text.starts_with(|letter: char| letter.is_alphabetic() || letter == '_'));
+pub fn called(source: &Source, id: Id) -> Option<String> {
+    let of = |id: Id| source.name(id).filter(|text| text.starts_with(|letter: char| letter.is_alphabetic() || letter == '_'));
     of(id).filter(|text| !text.contains('\n')).map(|text| shorter(text, 60))
 }
 
@@ -93,7 +93,7 @@ pub fn change(kinds: &Kinds, change: &Change) -> String {
             let target = if target.is_none() { "nothing yet".into() } else { target.to_string() };
             format!("point {id} at {target} {}, by {}{data}", at(place), relation(kinds, *by))
         }
-        Change::Say { about, .. } => format!("say anew what `{}` is", about.label),
+        Change::Say { about, .. } => format!("say anew what `{}` is", about.name),
         other => other.to_string(),
     }
 }
@@ -101,17 +101,12 @@ pub fn change(kinds: &Kinds, change: &Change) -> String {
 /// What a kind or a relation is, over as many lines as its fields take.
 pub fn about(kinds: &Kinds, about: &About, nodes: &str) -> Vec<String> {
     let mut line = String::new();
-    name(&mut line, &about.label);
-    let words = [
-        (facts::CLOSED, "what is in it is kept as bytes"),
-        (facts::ORDERED, "the order in it counts"),
-        (facts::ABOUT, "about what it lies in"),
-        (facts::EDITING, "for editing"),
-        (facts::ONE, "one at most"),
-    ];
+    name(&mut line, &about.name);
+    let words =
+        [(facts::ORDERED, "the order in it counts"), (facts::EDITOR_ONLY, "for the editor alone"), (facts::SINGLE, "one at most")];
     let says = words.iter().filter(|(fact, _)| about.facts & fact != 0).map(|(_, word)| word.to_string());
     let says: Vec<String> = [nodes.to_string()].into_iter().filter(|word| !word.is_empty()).chain(says).collect();
-    line += &format!("  {}/{}  {}", about.name.library, about.name.number, says.join(", "));
+    line += &format!("  {}/{}  {}", about.identity.library, about.identity.number, says.join(", "));
     let mut lines = vec![line.trim_end().to_string()];
     match about.reads {
         Reads::Unknown => lines.push("    nothing says how it reads".into()),
@@ -175,14 +170,14 @@ fn field(kinds: &Kinds, field: &Field) -> String {
     if field.is_apart() {
         more.push(if field.is_many(kinds.shapes()) { "a node for each".into() } else { "a node of its own".into() });
     }
-    for (word, value) in [("usual", &says.usual), ("least", &says.least), ("greatest", &says.greatest)] {
+    for (word, value) in [("default", &says.default), ("min", &says.min), ("max", &says.max)] {
         let single = if let Type::List(item) = &field.holds { item } else { &field.holds };
         if let Some(value) = value.as_ref().and_then(|value| one(kinds, single, value)) {
             more.push(format!("{word} {value}"));
         }
     }
     for (is_so, word) in
-        [(says.normalised, "stands for 0 to 1"), (says.required, "has to be there"), (says.retired, "no longer used")]
+        [(says.normalised, "stands for 0 to 1"), (says.required, "has to be there"), (says.deprecated, "deprecated")]
     {
         more.extend(is_so.then(|| word.to_string()));
     }
@@ -190,7 +185,7 @@ fn field(kinds: &Kinds, field: &Field) -> String {
         more.push(format!("a grid by its fields {:?}", says.sides));
     }
     more.extend(says.unit.as_ref().map(|unit| format!("in {unit}")));
-    more.extend(says.elsewhere.map(|number| format!("{number} elsewhere")));
+    more.extend(says.number.map(|number| format!("number {number} in another system")));
     line.push_str(&format!("  {}", more.join(", ")));
     let line = line.trim_end().to_string();
     says.note.as_ref().map_or(line.clone(), |note| format!("{line}  // {}", shorter(&note.replace('\n', " "), 100)))

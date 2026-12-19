@@ -2,7 +2,7 @@
 
 use super::{Call, Done, Stop, count, no, node as named, say};
 use crate::bytes::sha256::Sha256;
-use crate::change::{Changes, between};
+use crate::change::{Journal, between};
 use crate::check::{What, check as look_over};
 use crate::file::{self, File};
 use crate::source::{Held, Incoming, Lost, Payload};
@@ -10,7 +10,7 @@ use crate::text::{Show, cat as print_tree, print, stamp};
 use crate::{Id, Source, hex, list as lines, records, tree};
 use std::path::{Path, PathBuf};
 
-/// A source with all its parts read.
+/// A source with all its chunks read.
 pub fn whole(path: &str) -> Result<Source, Stop> {
     Ok(File::read(path)?.1)
 }
@@ -30,7 +30,7 @@ pub fn cat(call: &mut Call) -> Done {
     for &top in &tops {
         there(&mut source, top)?;
         if top == source.root() && depth.is_none() {
-            // All of it is read side by side, and a part after another is for a piece of it.
+            // All of it is read side by side, and one chunk after another is for a part of it.
             source.read_all().into_iter().next().map_or(Ok(()), |(_, lost)| Err(lost))?;
         }
         source.read_tree(top, depth)?;
@@ -87,7 +87,7 @@ fn pointing(call: &mut Call, source: &Source, id: Id, most: usize) {
         if all.len() == 1 { "one reference points".into() } else { format!("{} references point", all.len()) }
     ));
     for &(from, place) in all.iter().take(most) {
-        let by = source.references(from).nth(place).map(|one| source.kinds.relation(one.relation).label.as_str());
+        let by = source.references(from).nth(place).map(|one| source.kinds.relation(one.relation).name.as_str());
         let around = say::around(source, from);
         let around = if around.is_empty() { around } else { format!("  in {around}") };
         call.say(format!("  {}  by {}{around}", say::node(source, from), by.unwrap_or_default()));
@@ -132,9 +132,9 @@ pub fn declared(source: &Source) -> Result<records::Declared, Stop> {
 
 pub fn check(call: &mut Call) -> Done {
     let (file, mut source) = File::open(call.words[0])?;
-    // A copy may hold some of the parts, and that is no damage.
+    // A copy may hold some of the chunks, and that is no damage.
     let (missing, damage): (Vec<_>, Vec<_>) = source.read_all().into_iter().partition(|(_, lost)| *lost == Lost::NotHeld);
-    let mut damage: Vec<String> = damage.into_iter().map(|(part, lost)| format!("part {part}: {lost}")).collect();
+    let mut damage: Vec<String> = damage.into_iter().map(|(chunk, lost)| format!("chunk {chunk}: {lost}")).collect();
     if file.fell_back {
         damage.push("the newest save was cut short, and this is the one before it".into());
     }
@@ -146,7 +146,7 @@ pub fn check(call: &mut Call) -> Done {
         call.say(format!(
             "{} of its {} are not in this copy, and are left out here",
             missing.len(),
-            count(file.parts().len(), "part")
+            count(file.chunks().len(), "chunk")
         ));
     }
     let found = look_over(&source);
@@ -183,8 +183,8 @@ pub fn stat(call: &mut Call) -> Done {
     let path = call.words[0];
     let (file, mut source) = File::open(path)?;
     source.read_all().into_iter().next().map_or(Ok(()), |(_, lost)| Err(lost))?;
-    let (parts, longest) = (file.parts().len(), file.parts().iter().map(|part| part.place.length).max().unwrap_or(0));
-    let pieces: usize = file.parts().iter().map(|part| part.pieces.len()).sum();
+    let (many, longest) = (file.chunks().len(), file.chunks().iter().map(|chunk| chunk.place.length).max().unwrap_or(0));
+    let chunks: usize = file.chunks().iter().map(|chunk| chunk.payload_chunks.len()).sum();
     let payloads: u64 = source.ids().map(|id| source.payload(id).len()).sum();
     let mut lined = Sha256::new();
     lines::list(&source, &mut |line| {
@@ -198,7 +198,7 @@ pub fn stat(call: &mut Call) -> Done {
         ("nodes", format!("{}, and n{} is the next", source.len(), source.next_id())),
         ("payloads", format!("{payloads} bytes")),
         ("kinds", format!("{}, and {}", source.kinds.kinds().len(), count(source.kinds.relations().len(), "relation"))),
-        ("parts", format!("{parts}, the longest {longest} bytes, and {} of large payloads", count(pieces, "piece"))),
+        ("chunks", format!("{many}, the longest {longest} bytes, and {} of large payloads", count(chunks, "chunk"))),
         ("file", format!("{} bytes, {} of them left behind by saves", std::fs::metadata(path)?.len(), file.dead()?)),
         ("memory", format!("{:.1} MB", source.memory() as f64 / 1048576.0)),
     ] {
@@ -240,13 +240,13 @@ pub fn diff(call: &mut Call) -> Done {
     Ok(())
 }
 
-pub fn changes(call: &mut Call) -> Done {
-    let changes = Changes::open(call.words[0])?;
+pub fn journal(call: &mut Call) -> Done {
+    let journal = Journal::open(call.words[0])?;
     let mut kinds = crate::Kinds::default();
-    let steps = changes.steps(&mut kinds)?;
-    call.say(format!("source {}", changes.over.source));
-    call.say(format!("over   {}", changes.over.state));
-    if let Some(from) = &changes.over.from {
+    let steps = journal.steps(&mut kinds)?;
+    call.say(format!("source {}", journal.over.source));
+    call.say(format!("over   {}", journal.over.state));
+    if let Some(from) = &journal.over.from {
         call.say(format!("from   {}, read by {}", from.locator, from.by));
     }
     for (at, step) in steps.iter().enumerate() {
@@ -258,8 +258,8 @@ pub fn changes(call: &mut Call) -> Done {
         }
         step.changes.iter().for_each(|change| call.say(format!("   {}", say::change(&kinds, change))));
     }
-    if changes.torn > 0 {
-        call.say(format!("\n{} at the end are no whole step", count(changes.torn as usize, "byte")));
+    if journal.torn > 0 {
+        call.say(format!("\n{} at the end are no whole step", count(journal.torn as usize, "byte")));
     }
     Ok(())
 }
@@ -271,9 +271,9 @@ pub fn deps(call: &mut Call) -> Done {
     for path in &call.words[1..] {
         given.push(File::open(path)?);
     }
-    let stands = crate::elsewhere::all(&source);
+    let stands = crate::external::all(&source);
     let mut missing = 0;
-    let all = crate::elsewhere::dependencies(&source);
+    let all = crate::external::dependencies(&source);
     for (id, on) in &all {
         let used: Vec<_> =
             stands.iter().filter(|(stand, _)| crate::own::targets(&source, *stand, crate::own::OF).next() == Some(*id)).collect();
@@ -364,8 +364,8 @@ fn find_in(source: &Source, kind: &str, words: Option<&str>) -> Vec<String> {
     let mut lines = Vec::new();
     for id in source.walk(source.root()) {
         let of = source.kind(id).unwrap();
-        let label = &source.kinds.kind(of).label;
-        if kind != "any" && label != kind {
+        let name = &source.kinds.kind(of).name;
+        if kind != "any" && name != kind {
             continue;
         }
         let shown = match text_of(source, id) {
@@ -390,10 +390,10 @@ fn find_in(source: &Source, kind: &str, words: Option<&str>) -> Vec<String> {
         let toward = source
             .references(id)
             .find(|one| one.target.is_some())
-            .and_then(|one| Some(format!("  {} {}", source.kinds.relation(one.relation).label, say::label(source, one.target)?)));
-        let label = if kind == "any" { format!("{label:<14} ") } else { String::new() };
+            .and_then(|one| Some(format!("  {} {}", source.kinds.relation(one.relation).name, say::called(source, one.target)?)));
+        let name = if kind == "any" { format!("{name:<14} ") } else { String::new() };
         let around = if around.is_empty() { around } else { format!("  in {around}") };
-        lines.push(format!("{:<9} {label}{shown}{around}{}", id.to_string(), toward.unwrap_or_default()).trim_end().to_string());
+        lines.push(format!("{:<9} {name}{shown}{around}{}", id.to_string(), toward.unwrap_or_default()).trim_end().to_string());
     }
     lines
 }
@@ -401,7 +401,7 @@ fn find_in(source: &Source, kind: &str, words: Option<&str>) -> Vec<String> {
 /// The text of a node that holds nothing but text.
 fn text_of(source: &Source, id: Id) -> Option<String> {
     match source.payload(id) {
-        Payload::Small(_) => source.label(id).map(str::to_string),
+        Payload::Small(_) => source.name(id).map(str::to_string),
         Payload::Large(large) if source.kinds.is_text(source.kind(id)?) => String::from_utf8(large.read(0, large.len()).ok()?).ok(),
         Payload::Large(_) => None,
     }

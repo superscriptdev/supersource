@@ -3,9 +3,9 @@
 mod common;
 
 use common::{BYTES, ByHand, Chance, FOLDER, PLACE, TAG, edit, empty, made, same};
-use supersource::change::{Change, Changes, Known, Note, Over, Step, between, graft};
+use supersource::change::{Change, Journal, Known, Note, Over, Step, between, graft};
 use supersource::kinds::shape::{Field, Number, Record, Shape, Type};
-use supersource::kinds::{Name, Of, Reads, facts};
+use supersource::kinds::{Identity, Of, Reads, facts};
 use supersource::{Id, Kind, Relation, Source, SourceId, file, file::state, tree};
 
 #[test]
@@ -161,25 +161,25 @@ fn what_is_said_of_a_kind_is_a_change_too() {
     let fields = fields.iter().zip(0..).map(|(name, at)| Field::new(name, Type::Number(Number::F32), at * 4)).collect();
     let shape = Record { size: 16, align: 4, fields, name: "Place".into(), ..Record::default() };
     let shape = second.kinds.add_shape(Shape::Record(shape)).unwrap();
-    second.say(Of::Kind(PLACE), "spot", facts::ABOUT, Reads::Shape(shape));
+    second.say(Of::Kind(PLACE), "spot", facts::ORDERED, Reads::Shape(shape));
     second.set_payload(place, &[1; 16]).unwrap();
-    let new = second.kinds.use_kind(Name::made(SourceId([9; 16]), "lamp"), "lamp");
+    let new = second.kinds.use_kind(Identity::made(SourceId([9; 16]), "lamp"), "lamp");
     second.add_last(root, new, &[]).unwrap();
 
     let states = [file::state(&first).unwrap(), file::state(&second).unwrap()];
     let step = between(&mut first, &second).unwrap();
-    assert!(matches!(&step.changes[0], Change::Say { of: Of::Kind(PLACE), about } if about.label == "spot"));
+    assert!(matches!(&step.changes[0], Change::Say { of: Of::Kind(PLACE), about } if about.name == "spot"));
     let bytes = step.write(&first.kinds, &mut Known::of(&first)).unwrap();
     let mut far = empty(1);
     far.add_as(place, root, 0, PLACE, &[1; 12]).unwrap();
     let read = Step::read(&bytes, &mut far.kinds).unwrap();
     let back = read.apply(&mut far).unwrap();
     assert_eq!(file::state(&far).unwrap(), states[1]);
-    assert_eq!(far.kinds.kind(PLACE).label, "spot");
+    assert_eq!(far.kinds.kind(PLACE).name, "spot");
     assert!(between(&mut far, &second).unwrap().is_empty());
     back.apply(&mut far).unwrap();
     assert_eq!(file::state(&far).unwrap(), states[0]);
-    assert_eq!(far.kinds.kind(PLACE).label, "place");
+    assert_eq!(far.kinds.kind(PLACE).name, "place");
 
     // A kind can't be told to be another.
     let about = first.kinds.kind(TAG).clone();
@@ -192,12 +192,12 @@ fn a_file_of_changes_holds_every_step_that_was_written_whole() {
     let mut chance = Chance::new(14);
     let (start, _) = made(60, &mut chance);
     let (mut source, mut hand) = (start.clone(), ByHand::of(&start));
-    let mut changes = Changes::create(&path, &source, Over::of(&source).unwrap()).unwrap();
+    let mut changes = Journal::create(&path, &source, Over::of(&source).unwrap()).unwrap();
     let mut states = vec![(file::state(&source).unwrap(), std::fs::metadata(&path).unwrap().len())];
     for _ in 0..12 {
         let mut after = source.clone();
         if chance.up_to(3) == 0 {
-            let kind = after.kinds.use_kind(Name::new(SourceId([8; 16]), chance.up_to(4)), "new");
+            let kind = after.kinds.use_kind(Identity::new(SourceId([8; 16]), chance.up_to(4)), "new");
             let id = after.add_last(after.root(), kind, b"!").unwrap();
             after.connect(id, 0, Relation(1), id, &[]).unwrap();
             hand = ByHand::of(&after);
@@ -211,7 +211,7 @@ fn a_file_of_changes_holds_every_step_that_was_written_whole() {
     drop(changes);
 
     let whole = std::fs::read(&path).unwrap();
-    let mut read = Changes::open(&path).unwrap();
+    let mut read = Journal::open(&path).unwrap();
     let mut again = start.clone();
     let back = read.replay(&mut again).unwrap();
     same(&again, &hand);
@@ -226,7 +226,7 @@ fn a_file_of_changes_holds_every_step_that_was_written_whole() {
         let cut = states[0].1 + chance.up_to(whole.len() as u64 - states[0].1);
         std::fs::write(&path, &whole[..cut as usize]).unwrap();
         let steps = states.iter().rposition(|&(_, length)| length <= cut).unwrap();
-        let mut read = Changes::open(&path).unwrap();
+        let mut read = Journal::open(&path).unwrap();
         assert_eq!((read.len(), read.torn), (steps, cut - states[steps].1));
         let mut again = start.clone();
         read.replay(&mut again).unwrap();
@@ -235,7 +235,7 @@ fn a_file_of_changes_holds_every_step_that_was_written_whole() {
         step.apply(&mut again).unwrap();
         read.append(&step, &again).unwrap();
         drop(read);
-        let read = Changes::open(&path).unwrap();
+        let read = Journal::open(&path).unwrap();
         assert_eq!((read.len(), read.torn), (steps + 1, 0));
     }
     assert!(file::File::open(&path).is_err());
@@ -262,9 +262,9 @@ fn a_part_of_one_state_goes_into_another_under_its_ids() {
                     made += 1;
                     assert_eq!(tree::hash(&into, root).unwrap(), tree::hash(&from, root).unwrap());
                     assert_eq!(into.parent(root), from.parent(root));
-                    // What is neither the part nor was it is as before.
-                    let part: Vec<Id> = from.walk(root).chain(before.walk(root)).collect();
-                    for id in before.walk(before.root()).filter(|id| !part.contains(id)) {
+                    // What is neither the chunk nor was it is as before.
+                    let chunk: Vec<Id> = from.walk(root).chain(before.walk(root)).collect();
+                    for id in before.walk(before.root()).filter(|id| !chunk.contains(id)) {
                         assert!(into.payload(id) == before.payload(id) && into.parent(id) == before.parent(id));
                     }
                     let mut again = into.clone();

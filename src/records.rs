@@ -5,10 +5,10 @@
 
 use crate::change::{Made, between};
 use crate::kinds::shape::{Case, Enum, Field, Number, Record, Says, Shape, ShapeError, Type, check, size_of};
-use crate::kinds::{Kind, Kinds, Name, Of, Reads, Relation, facts};
+use crate::kinds::{Identity, Kind, Kinds, Of, Reads, Relation, facts};
 use crate::own::{self, Own};
 use crate::source::{Held, Refused};
-use crate::{Id, Source, elsewhere};
+use crate::{Id, Source, external};
 use std::collections::{HashMap, HashSet};
 
 /// What a source declares.
@@ -139,13 +139,13 @@ struct FieldSays {
     offset: i64,
     count: u64,
     raw: u64,
-    elsewhere: i64,
+    number: i64,
     holds: u8,
     lists: u8,
     body: bool,
     normalised: bool,
     required: bool,
-    retired: bool,
+    deprecated: bool,
     apart: bool,
     name: String,
 }
@@ -157,13 +157,13 @@ fn field_of(bytes: &[u8]) -> Option<FieldSays> {
         offset: number(0) as i64,
         count: number(8),
         raw: number(16),
-        elsewhere: number(24) as i64,
+        number: number(24) as i64,
         holds: head[32],
         lists: head[33],
         body: head[34] != 0,
         normalised: head[35] != 0,
         required: head[36] != 0,
-        retired: head[37] != 0,
+        deprecated: head[37] != 0,
         apart: head[38] != 0,
         name: String::from_utf8(name.to_vec()).ok()?,
     })
@@ -196,7 +196,7 @@ impl Declaring<'_> {
         }
         match own::kind(self.source, target) {
             own::RECORD | own::ENUM => Some(target),
-            own::ELSEWHERE => self.outside(id, target).then_some(target),
+            own::EXTERNAL => self.outside(id, target).then_some(target),
             _ => {
                 self.fault(id, format!("it holds {target}, which is no record and no enum"));
                 None
@@ -209,7 +209,7 @@ impl Declaring<'_> {
         if self.outside.contains_key(&stand) {
             return true;
         }
-        let found = elsewhere::read(self.source, stand).map(|there| Name::new(there.source, there.node.number()));
+        let found = external::read(self.source, stand).map(|there| Identity::new(there.source, there.node.number()));
         let in_library = |library: &&Declared| {
             let shapes = library.kinds.shapes().iter();
             shapes.map(Shape::identity).position(|identity| identity.is_some() && identity == found)
@@ -298,7 +298,7 @@ impl Declaring<'_> {
             } else if let Some(target) = own::targets(self.source, id, own::HOLDS).next() {
                 with.entry(target).or_default().push(whose);
                 left.extend((says.apart || says.body).then_some(whose));
-                if own::kind(self.source, target) == own::ELSEWHERE
+                if own::kind(self.source, target) == own::EXTERNAL
                     && self.outside(id, target)
                     && size_of(&Type::Shape(self.outside[&target]), self.into.kinds.shapes()).is_none()
                 {
@@ -356,8 +356,8 @@ impl Declaring<'_> {
         }
     }
 
-    fn name(&self, id: Id) -> Option<Name> {
-        Some(Name::new(self.source.id, id.number()))
+    fn identity(&self, id: Id) -> Option<Identity> {
+        Some(Identity::new(self.source.id, id.number()))
     }
 
     /// A record, or the fields of a case as one.
@@ -373,8 +373,8 @@ impl Declaring<'_> {
         } else {
             size = u64::from_le_bytes(bytes[..8].try_into().unwrap());
             align = bytes[8];
-            (record.together, record.partial) = (bytes[9] != 0, bytes[10] != 0);
-            (record.identity, record.name) = (self.name(id), self.text(id, 16));
+            (record.atomic, record.partial) = (bytes[9] != 0, bytes[10] != 0);
+            (record.identity, record.name) = (self.identity(id), self.text(id, 16));
         }
         let fields: Vec<Id> = own::children(self.source, id, own::FIELD).collect();
         if let Some(first) = self.begins_with(id) {
@@ -397,7 +397,7 @@ impl Declaring<'_> {
             let sides = sides.map(|side| (before + fields.iter().position(|&one| one == side).unwrap_or(fields.len())) as u32);
             given.push(says.offset);
             record.fields.push(Field {
-                identity: self.name(field),
+                identity: self.identity(field),
                 name: says.name.clone(),
                 holds,
                 offset: 0,
@@ -406,15 +406,15 @@ impl Declaring<'_> {
                 apart: says.apart || self.is_open(field, &says),
                 says: Says {
                     normalised: says.normalised,
-                    usual: value(own::USUAL),
-                    least: value(own::LEAST),
-                    greatest: value(own::GREATEST),
+                    default: value(own::DEFAULT),
+                    min: value(own::MIN),
+                    max: value(own::MAX),
                     sides: sides.collect(),
                     required: says.required,
-                    retired: says.retired,
+                    deprecated: says.deprecated,
                     unit: words(own::UNIT),
                     note: words(own::NOTE),
-                    elsewhere: u64::try_from(says.elsewhere).ok(),
+                    number: u64::try_from(says.number).ok(),
                 },
             });
         }
@@ -454,7 +454,7 @@ impl Declaring<'_> {
     fn enum_of(&mut self, id: Id, shapes: &[Shape]) -> Shape {
         let bytes = self.bytes(id);
         let mut enum_ = Enum {
-            identity: self.name(id),
+            identity: self.identity(id),
             name: self.text(id, 24),
             tag: Number::U8,
             size: 0,
@@ -473,7 +473,7 @@ impl Declaring<'_> {
                 continue;
             };
             enum_.cases.push(Case {
-                identity: self.name(case),
+                identity: self.identity(case),
                 name: self.text(case, 8),
                 value: i64::from_le_bytes(value.try_into().unwrap()),
                 record: self.at(case),
@@ -528,7 +528,7 @@ impl Declaring<'_> {
                 match self.alone(holds) {
                     Ok(at) => {
                         let kind = self.into.kinds.use_kind(name, &field.name);
-                        self.into.kinds.describe(kind, if is_many { 0 } else { facts::ONE }, Reads::Shape(at));
+                        self.into.kinds.describe(kind, if is_many { 0 } else { facts::SINGLE }, Reads::Shape(at));
                     }
                     Err(why) => self.fault(Id::new(name.number), why.0),
                 }
@@ -568,32 +568,31 @@ impl Declaring<'_> {
                 place.map_or(Reads::Unknown, |&at| Reads::Shape(at))
             }
         };
-        let name = Name::new(self.source.id, id.number());
+        let identity = Identity::new(self.source.id, id.number());
         if self.into.kinds.kinds().len().max(self.into.kinds.relations().len()) >= crate::kinds::MOST {
             return self.fault(id, "there are more kinds than one source has room for");
         }
         if what == own::RELATION {
-            let relation = self.into.kinds.use_relation(name, &self.text(id, 0));
+            let relation = self.into.kinds.use_relation(identity, &self.text(id, 0));
             return self.into.kinds.describe_relation(relation, reads);
         }
         let bytes = self.bytes(id);
-        let Some(says) = bytes.get(..5) else {
+        let Some(says) = bytes.get(..facts::EACH.len()) else {
             return self.fault(id, "it has no room for what a kind says");
         };
-        let all = [facts::CLOSED, facts::ORDERED, facts::ABOUT, facts::EDITING, facts::ONE];
-        let facts = all.iter().zip(says).filter(|(_, says)| **says != 0).map(|(fact, _)| fact).sum();
-        let kind = self.into.kinds.use_kind(name, &self.text(id, 5));
+        let facts = facts::EACH.iter().zip(says).filter(|(_, says)| **says != 0).map(|(fact, _)| fact).sum();
+        let kind = self.into.kinds.use_kind(identity, &self.text(id, facts::EACH.len()));
         self.into.kinds.describe(kind, facts, reads);
     }
 }
 
 /// Makes the kinds of a source what they are declared as now, with each payload and what each reference carries put into the new
 /// shape. Answers the step it made. A value that has no place in the new shape is a fault, and nothing is changed then.
-pub fn take_up(source: &mut Source, declared: &Declared) -> Result<Made, Vec<Fault>> {
+pub fn migrate(source: &mut Source, declared: &Declared) -> Result<Made, Vec<Fault>> {
     let root = source.root();
     let whole = |why: Refused| vec![Fault { node: root, why: why.0 }];
     if source.is_partly_read() {
-        return Err(whole(Refused("parts of the source are not read yet".into())));
+        return Err(whole(Refused("chunks of the source are not read yet".into())));
     }
     let (mut after, mut faults) = (source.clone(), Vec::new());
     let kinds = (0..source.kinds.kinds().len() as u16).map(|at| Of::Kind(Kind(at)));
@@ -601,8 +600,8 @@ pub fn take_up(source: &mut Source, declared: &Declared) -> Result<Made, Vec<Fau
     for of in kinds.chain(relations) {
         let was = source.kinds.about(of);
         let place = match of {
-            Of::Kind(_) => declared.kinds.find(was.name).map(Of::Kind),
-            Of::Relation(_) => declared.kinds.find_relation(was.name).map(Of::Relation),
+            Of::Kind(_) => declared.kinds.find(was.identity).map(Of::Kind),
+            Of::Relation(_) => declared.kinds.find_relation(was.identity).map(Of::Relation),
         };
         let Some(now) = place.map(|of| declared.kinds.about(of)).filter(|now| !source.kinds.same(was, &declared.kinds, now)) else {
             continue;
@@ -615,7 +614,7 @@ pub fn take_up(source: &mut Source, declared: &Declared) -> Result<Made, Vec<Fau
         let mut convert = |node: Id, bytes: &[u8]| {
             let made = kinds.convert(from, to, bytes);
             if made.is_none() {
-                faults.push(Fault { node, why: format!("what it says by `{}` has no place in the new record", was.label) });
+                faults.push(Fault { node, why: format!("what it says by `{}` has no place in the new record", was.name) });
             }
             made
         };
@@ -643,7 +642,7 @@ pub fn take_up(source: &mut Source, declared: &Declared) -> Result<Made, Vec<Fau
                 }
             }
         }
-        after.say(of, &now.label, now.facts, now.reads);
+        after.say(of, &now.name, now.facts, now.reads);
     }
     if !faults.is_empty() {
         return Err(faults);
@@ -671,7 +670,7 @@ pub fn write(source: &mut Source, parent: Id, kinds: &Kinds) -> Result<Vec<Id>, 
                 let is_by_rule = laid.size == record.size;
                 let size = if is_by_rule { 0 } else { record.size };
                 let align = if laid.align == record.align { 0 } else { record.align };
-                let says = [align, record.together as u8, record.partial as u8, 0, 0, 0, 0, 0];
+                let says = [align, record.atomic as u8, record.partial as u8, 0, 0, 0, 0, 0];
                 let payload = [&size.to_le_bytes()[..], &says, record.name.as_bytes()].concat();
                 source.add_last(parent, own.kind(own::RECORD), &payload)?
             }
@@ -707,11 +706,10 @@ pub fn write(source: &mut Source, parent: Id, kinds: &Kinds) -> Result<Vec<Id>, 
     for of in kinds_here.chain(relations) {
         let about = kinds.about(of);
         let node = if let Of::Kind(_) = of {
-            let all = [facts::CLOSED, facts::ORDERED, facts::ABOUT, facts::EDITING, facts::ONE];
-            let says = all.map(|fact| (about.facts & fact != 0) as u8);
-            source.add_last(parent, own.kind(own::KIND), &[&says[..], about.label.as_bytes()].concat())?
+            let says = facts::EACH.map(|fact| (about.facts & fact != 0) as u8);
+            source.add_last(parent, own.kind(own::KIND), &[&says[..], about.name.as_bytes()].concat())?
         } else {
-            source.add_last(parent, own.kind(own::RELATION), about.label.as_bytes())?
+            source.add_last(parent, own.kind(own::RELATION), about.name.as_bytes())?
         };
         let target = if let Reads::Shape(at) = about.reads { nodes[at as usize] } else { Id::NONE };
         source.connect(node, 0, own.relation(own::HOLDS), target, &[])?;
@@ -752,10 +750,10 @@ fn write_fields(
         };
         let says = &field.says;
         let offset = given.map_or(-1, |offset| offset as i64);
-        let elsewhere = says.elsewhere.map_or(-1, |number| number as i64);
-        let bits = [field.body, says.normalised, says.required, says.retired, field.apart].map(|says| says as u8);
+        let other = says.number.map_or(-1, |number| number as i64);
+        let bits = [field.body, says.normalised, says.required, says.deprecated, field.apart].map(|says| says as u8);
         let mut payload = Vec::with_capacity(40 + field.name.len());
-        for number in [offset as u64, field.count, raw, elsewhere as u64] {
+        for number in [offset as u64, field.count, raw, other as u64] {
             payload.extend_from_slice(&number.to_le_bytes());
         }
         payload.extend_from_slice(&[code, lists]);
@@ -766,7 +764,7 @@ fn write_fields(
         if let Some(target) = target {
             source.connect(node, 0, own.relation(own::HOLDS), target, &[])?;
         }
-        let values = [(own::USUAL, &says.usual), (own::LEAST, &says.least), (own::GREATEST, &says.greatest)];
+        let values = [(own::DEFAULT, &says.default), (own::MIN, &says.min), (own::MAX, &says.max)];
         let words = [(own::UNIT, &says.unit), (own::NOTE, &says.note)];
         for (kind, value) in values {
             value.as_ref().map(|value| source.add_last(node, own.kind(kind), value)).transpose()?;

@@ -57,6 +57,6 @@ reason, when something would be left pointing at nothing. Naming that node too i
   source stays as it is, and the build is no place for further work.
 - `supersource compact a.ss` writes the file whole, without what saves left behind. `stat` says how much that is. `--level 6` compresses it
   as well. The state and every id stay the same.
-- `supersource changes work.ssch` shows the steps in a file of changes and the state they stand on.
+- `supersource journal work.ssj` shows the steps in a journal and the state they stand on.
 
 A file that another program has saved into since it was opened is refused with 3. Run the command again, and it works on the newer one.

@@ -1,10 +1,10 @@
-//! A block of nodes: some parts of a source that follow each other, with everything in them (`FORMAT.md`, "A block of nodes"). It
-//! stands alone, so the same bytes are a part of a file, a message and an entry in a store.
+//! A block of nodes: a chunk of a source as bytes (`FORMAT.md`, "A block of nodes"). It stands alone, so the same bytes are in a file, in
+//! a message and an entry in a store.
 
 use super::cut::{Cut, Group};
 use crate::bytes::{Read, Reader, Writer};
-use crate::kinds::{Kind, Name, Relation};
-use crate::source::{LARGE, Large, MOST_DATA, NO_ROW, PIECE, Payload, Piece, Source};
+use crate::kinds::{Identity, Kind, Relation};
+use crate::source::{CHUNK, LARGE, Large, MOST_DATA, NO_ROW, Payload, PayloadChunk, Source};
 use crate::{Hash, Id, SourceId, corrupt};
 
 const FORM: u8 = 1;
@@ -125,21 +125,21 @@ impl Encoder {
         w.u8(FORM);
         w.svar(source.id_at(group.parent).as_signed());
         w.uvar(group.tops.len() as u64);
-        let names: Vec<Name> = kinds.iter().map(|&kind| source.kinds.kind(Kind(kind)).name).collect();
-        let related: Vec<Name> = relations.iter().map(|&relation| source.kinds.relation(Relation(relation)).name).collect();
+        let called: Vec<Identity> = kinds.iter().map(|&kind| source.kinds.kind(Kind(kind)).identity).collect();
+        let related: Vec<Identity> = relations.iter().map(|&relation| source.kinds.relation(Relation(relation)).identity).collect();
         let mut libraries: Vec<SourceId> = Vec::new();
-        for name in names.iter().chain(&related) {
-            if !libraries.contains(&name.library) {
-                libraries.push(name.library);
+        for identity in called.iter().chain(&related) {
+            if !libraries.contains(&identity.library) {
+                libraries.push(identity.library);
             }
         }
-        let library = |name: &Name| libraries.iter().position(|&one| one == name.library).unwrap() as u64;
+        let library = |identity: &Identity| libraries.iter().position(|&one| one == identity.library).unwrap() as u64;
         w.uvar(libraries.len() as u64);
         libraries.iter().for_each(|one| w.raw(&one.0));
-        w.uvar(names.len() as u64);
-        for (name, &size) in names.iter().zip(&sizes) {
-            w.uvar(library(name));
-            w.u64(name.number);
+        w.uvar(called.len() as u64);
+        for (identity, &size) in called.iter().zip(&sizes) {
+            w.uvar(library(identity));
+            w.u64(identity.number);
             w.uvar(size);
         }
         w.uvar(related.len() as u64);
@@ -168,7 +168,7 @@ impl Encoder {
             for (&row, _) in self.rows.iter().zip(&self.local).filter(|&(_, &kind)| kind == at) {
                 match source.payload_at(row) {
                     Payload::Small(bytes) => w.raw(bytes),
-                    Payload::Large(large) => large.pieces().iter().for_each(|piece| w.raw(&piece.hash().0)),
+                    Payload::Large(large) => large.chunks().iter().for_each(|payload_chunk| w.raw(&payload_chunk.hash().0)),
                 }
             }
         }
@@ -192,8 +192,8 @@ pub struct Nodes<'a> {
     pub parent: Id,
     tops: usize,
     pub ids: Vec<Id>,
-    kinds: Vec<(Name, u64)>,
-    relations: Vec<Name>,
+    kinds: Vec<(Identity, u64)>,
+    relations: Vec<Identity>,
     kind: Vec<u16>,
     /// How many children each has here, or `OPEN`.
     children: Vec<u32>,
@@ -218,7 +218,7 @@ fn met(count: &mut usize, one: u64, all: usize, what: &str) -> Read<u16> {
 /// The bytes a payload takes in its block.
 #[inline]
 fn takes(length: u64, large: bool) -> u64 {
-    if large { 32 * length.div_ceil(PIECE as u64) } else { length }
+    if large { 32 * length.div_ceil(CHUNK as u64) } else { length }
 }
 
 impl<'a> Nodes<'a> {
@@ -232,7 +232,7 @@ impl<'a> Nodes<'a> {
             return corrupt!("a block lies under an id there can't be");
         };
         let tops = r.uvar()? as usize;
-        let (kinds, relations) = read_names(r)?;
+        let (kinds, relations) = read_identities(r)?;
         let count = r.count(1, "the nodes a block points at")?;
         let mut outside: Vec<Id> = Vec::with_capacity(count);
         for _ in 0..count {
@@ -270,7 +270,7 @@ impl<'a> Nodes<'a> {
             waiting -= !top as u64;
             let under = r.uvar()?;
             if under == 1 {
-                // Only the children of an open node are parts of their own, and those are tops.
+                // Only the children of an open node lie in a chunk apart from it, and those are tops.
                 if !top {
                     return corrupt!("a node that is not a top of its block is open");
                 }
@@ -289,7 +289,7 @@ impl<'a> Nodes<'a> {
             }
         }
         if tops_met != tops || waiting > 0 || tops == 0 {
-            return corrupt!("a block says it holds {tops} parts and holds {tops_met}");
+            return corrupt!("a block says it has {tops} tops and has {tops_met}");
         }
         if kinds_met != kinds.len() || relations_met != relations.len() {
             return corrupt!("a block names kinds or relations that nothing in it has");
@@ -372,10 +372,15 @@ impl<'a> Nodes<'a> {
         tops
     }
 
-    /// Puts the nodes into a source that has each top as a part that is not read yet. `piece` finds a piece of a large payload by
+    /// Puts the nodes into a source that has each top as a node that is not read yet. `chunk` finds a chunk of a large payload by
     /// its hash and length. Everything is looked at before the source changes, so a block that is refused leaves it as it was.
     /// `runs` is where its ids may be, so no block takes one that another holds.
-    pub fn put(&self, source: &mut Source, runs: &[(u64, u64)], piece: &dyn Fn(Hash, u64) -> Option<Piece>) -> Read<()> {
+    pub fn put(
+        &self,
+        source: &mut Source,
+        runs: &[(u64, u64)],
+        payload_chunk: &dyn Fn(Hash, u64) -> Option<PayloadChunk>,
+    ) -> Read<()> {
         let mut kinds = Vec::with_capacity(self.kinds.len());
         for (name, _) in &self.kinds {
             match source.kinds.find(*name) {
@@ -395,7 +400,7 @@ impl<'a> Nodes<'a> {
             }
         }
         self.check(source, runs, &kinds)?;
-        let mut large = self.large(piece)?.into_iter();
+        let mut large = self.large(payload_chunk)?.into_iter();
 
         let refused = |why: crate::Refused| crate::Corrupt(why.0);
         let top_row = source.row(self.parent);
@@ -456,7 +461,7 @@ impl<'a> Nodes<'a> {
         Ok(())
     }
 
-    /// Its tops are the parts the index has here, and no other node of it is in the source.
+    /// Its tops are those the index has here, and no other node of it is in the source.
     fn check(&self, source: &Source, runs: &[(u64, u64)], kinds: &[Kind]) -> Read<()> {
         let mut tops = self.tops().into_iter().peekable();
         let mut run = (0, 0);
@@ -478,7 +483,7 @@ impl<'a> Nodes<'a> {
                     return corrupt!("{id} is in the source twice");
                 }
             } else if row == NO_ROW || !source.is_apart(row) || source.parent(id) != self.parent {
-                return corrupt!("{id} is not a part the index says lies here");
+                return corrupt!("{id} is no top that the index says lies here");
             } else if source.rows[row as usize].kind != kinds[self.kind[at] as usize] {
                 return corrupt!("{id} is of another kind than the index says");
             } else if (self.children[at] == OPEN) != (source.rows[row as usize].children > 0) {
@@ -489,7 +494,7 @@ impl<'a> Nodes<'a> {
     }
 
     /// Its large payloads, kind by kind as their hashes lie.
-    fn large(&self, piece: &dyn Fn(Hash, u64) -> Option<Piece>) -> Read<Vec<Large>> {
+    fn large(&self, payload_chunk: &dyn Fn(Hash, u64) -> Option<PayloadChunk>) -> Read<Vec<Large>> {
         let mut all = Vec::new();
         for (lengths, payloads) in self.lengths.iter().zip(&self.payloads) {
             if !lengths.iter().any(|&(_, large)| large) {
@@ -501,17 +506,17 @@ impl<'a> Nodes<'a> {
                     r.take(length as usize)?;
                     continue;
                 }
-                let mut pieces = Vec::new();
-                for start in (0..length).step_by(PIECE) {
+                let mut payload_chunks = Vec::new();
+                for start in (0..length).step_by(CHUNK) {
                     let hash = r.hash()?;
-                    match piece(hash, (length - start).min(PIECE as u64)) {
-                        Some(piece) => pieces.push(piece),
+                    match payload_chunk(hash, (length - start).min(CHUNK as u64)) {
+                        Some(payload_chunk) => payload_chunks.push(payload_chunk),
                         None => {
-                            return corrupt!("a large payload has a piece {hash} that the index does not list");
+                            return corrupt!("a large payload has a chunk {hash} that the index does not list");
                         }
                     }
                 }
-                all.push(Large::from_pieces(length, pieces));
+                all.push(Large::from_chunks(length, payload_chunks));
             }
         }
         Ok(all)
@@ -544,7 +549,7 @@ fn once_each(ids: &[Id], rising: bool, outside: &[Id]) -> Read<()> {
 }
 
 #[allow(clippy::type_complexity)]
-fn read_names(r: &mut Reader) -> Read<(Vec<(Name, u64)>, Vec<Name>)> {
+fn read_identities(r: &mut Reader) -> Read<(Vec<(Identity, u64)>, Vec<Identity>)> {
     let count = r.count(16, "the libraries of a block")?;
     let mut libraries = Vec::with_capacity(count);
     for _ in 0..count {
@@ -555,19 +560,19 @@ fn read_names(r: &mut Reader) -> Read<(Vec<(Name, u64)>, Vec<Name>)> {
         libraries.push(library);
     }
     let mut seen = 0;
-    let mut name = |r: &mut Reader| -> Read<Name> {
+    let mut identity = |r: &mut Reader| -> Read<Identity> {
         let library = met(&mut seen, r.uvar()?, libraries.len(), "library")?;
-        Ok(Name::new(libraries[library as usize], r.u64()?))
+        Ok(Identity::new(libraries[library as usize], r.u64()?))
     };
     let count = r.count(10, "the kinds of a block")?;
     let mut kinds = Vec::with_capacity(count);
     for _ in 0..count {
-        kinds.push((name(r)?, r.uvar()?));
+        kinds.push((identity(r)?, r.uvar()?));
     }
     let count = r.count(9, "the relations of a block")?;
     let mut relations = Vec::with_capacity(count);
     for _ in 0..count {
-        relations.push(name(r)?);
+        relations.push(identity(r)?);
     }
     if seen != libraries.len() || kinds.len() > u16::MAX as usize || relations.len() > u16::MAX as usize {
         return corrupt!("a block names libraries that none of its kinds is of");

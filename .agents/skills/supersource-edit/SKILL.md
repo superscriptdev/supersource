@@ -25,7 +25,7 @@ text over the newer work.
 
 An outermost line names a node that is there, by its id. That node becomes what the text says, with everything under it.
 
-- **Change a value** where it stands. A field that is left out has its usual value.
+- **Change a value** where it stands. A field that is left out has its default.
 - **Add a node** as a line without an id, where it should go. End the line with `@name` to point at it from elsewhere in the text, as
   `--about--> @name`. Whether a part gets a node of its own or stays in a payload is in [DOCS.md](../../../DOCS.md), "One node or several".
 - **Move a node** by moving its line, with its id and what is under it.
@@ -56,7 +56,7 @@ A node of another source is named by two nodes, and everything points at the sec
 
 ```text
   dependency  {source 0x0000000000000000000000000000beef} "library.ss"   @library
-  elsewhere  {node 5}   @far
+  external  {node 5}   @far
     --of--> @library
 ```
 
@@ -84,7 +84,7 @@ A field holds `i8` to `f64`, `bool`, `text`, `bytes`, `raw` with how many bytes,
 `lists 1` makes it a list. A text or a list that is not the `body` is a node of its own, whose kind has the field's name. DOCS.md,
 "Kinds and records", has the rest.
 
-Rename and change a declaration by its id, so it stays the one it is. `supersource declare a.ss library.ss` then puts the payloads of a
+Rename and change a declaration by its id, so it stays the one it is. `supersource migrate a.ss library.ss` then puts the payloads of a
 source into the records as they are declared now, or names each value that has no place in them and changes nothing.
 
 ## After it

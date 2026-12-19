@@ -231,7 +231,7 @@ pub(super) fn says_more(here: &crate::Kinds, of: Of, there: &crate::Kinds, about
     let mine = here.about(of);
     let less = !matches!(about.reads, Reads::Shape(_))
         && (about.reads == Reads::Unknown || there.layout(about) == here.layout(mine))
-        && (&about.label, about.facts) == (&mine.label, mine.facts);
+        && (&about.name, about.facts) == (&mine.name, mine.facts);
     !less && !here.same(mine, there, about)
 }
 

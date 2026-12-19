@@ -59,7 +59,7 @@ pub fn dependencies(source: &Source) -> Vec<(Id, Dependency)> {
 
 /// Which node elsewhere a node stands for, or `None` when it stands for none or doesn't say.
 pub fn read(source: &Source, id: Id) -> Option<There> {
-    if own::kind(source, id) != own::ELSEWHERE {
+    if own::kind(source, id) != own::EXTERNAL {
         return None;
     }
     let number = u64::from_le_bytes(source.payload(id).to_vec().ok()?.try_into().ok()?);
@@ -92,7 +92,7 @@ pub fn stand_for(source: &mut Source, parent: Id, there: &There) -> Result<Id, R
         return Ok(id);
     }
     let own = Own::of(&mut source.kinds);
-    let id = source.add_last(parent, own.kind(own::ELSEWHERE), &there.node.number().to_le_bytes())?;
+    let id = source.add_last(parent, own.kind(own::EXTERNAL), &there.node.number().to_le_bytes())?;
     source.connect(id, 0, own.relation(own::OF), depends, &[])?;
     Ok(id)
 }

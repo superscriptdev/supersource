@@ -2,9 +2,9 @@
 //! may be short of a lot. Each finding names the node it is about, and what to make of it is the caller's.
 
 use crate::kinds::shape::{Field, Number, Record, Shape, Type, size_of};
-use crate::kinds::{Kinds, Name, Reads, facts};
-use crate::source::{Held, Lost, PIECE};
-use crate::{Id, Payload, Source, elsewhere, own};
+use crate::kinds::{Identity, Kinds, Reads, facts};
+use crate::source::{CHUNK, Held, Lost};
+use crate::{Id, Payload, Source, external, own};
 use std::borrow::Cow;
 use std::cmp::Ordering;
 
@@ -61,52 +61,52 @@ fn check_each(source: &Source, ids: impl Iterator<Item = Id>) -> Vec<Finding> {
     let kinds = &source.kinds;
     let mut bytes = Bytes::new(kinds);
     // What has to be in each kind's nodes.
-    let needs: Vec<Vec<(Name, &str)>> = kinds.kinds().iter().map(|about| needed(kinds, about.reads)).collect();
+    let needs: Vec<Vec<(Identity, &str)>> = kinds.kinds().iter().map(|about| needed(kinds, about.reads)).collect();
     for id in ids.filter(|&id| source.held(id) == Held::Here) {
         let mut say = |reference, what, why: String| found.push(Finding { node: id, reference, what, why });
         let kind = source.kind(id).unwrap();
         let about = kinds.kind(kind);
         let payload = source.payload(id);
         if !matches!(about.reads, Reads::Shape(_)) {
-            say(None, What::Unknown, format!("nothing says how `{}` reads", about.label));
+            say(None, What::Unknown, format!("nothing says how `{}` reads", about.name));
         } else if !payload.is_empty() {
             match bytes.wrong(about.reads, payload) {
                 Ok(None) => {}
-                Ok(Some(why)) => say(None, What::Payload, format!("`{}` {why}", about.label)),
+                Ok(Some(why)) => say(None, What::Payload, format!("`{}` {why}", about.name)),
                 Err(lost) => say(None, What::Lost, lost.to_string()),
             }
         }
         for (at, one) in source.references(id).enumerate() {
             let relation = kinds.relation(one.relation);
             if one.target.is_none() {
-                let label = String::from_utf8_lossy(one.data);
-                say(Some(at), What::Unbound, format!("`{}` waits for \"{label}\"", relation.label));
+                let waits = String::from_utf8_lossy(one.data);
+                say(Some(at), What::Unbound, format!("`{}` waits for \"{waits}\"", relation.name));
                 continue;
             }
             if source.held(one.target) == Held::Gone {
-                say(Some(at), What::Dangling, format!("`{}` points at {}, which is gone", relation.label, one.target));
+                say(Some(at), What::Dangling, format!("`{}` points at {}, which is gone", relation.name, one.target));
             }
             if let Ok(Some(why)) = bytes.wrong(relation.reads, Payload::Small(one.data)) {
-                say(Some(at), What::Data, format!("`{}` {why}", relation.label));
+                say(Some(at), What::Data, format!("`{}` {why}", relation.name));
             }
         }
-        if own::kind(source, id) == own::ELSEWHERE && elsewhere::read(source, id).is_none() {
+        if own::kind(source, id) == own::EXTERNAL && external::read(source, id).is_none() {
             say(None, What::Missing, "it doesn't say which source its node is in".into());
         }
-        for &(name, word) in &needs[kind.0 as usize] {
-            if !source.children(id).any(|child| kinds.kind(source.kind(child).unwrap()).name == name) {
-                say(None, What::Missing, format!("`{}` has no `{word}`", about.label));
+        for &(field, word) in &needs[kind.0 as usize] {
+            if !source.children(id).any(|child| kinds.kind(source.kind(child).unwrap()).identity == field) {
+                say(None, What::Missing, format!("`{}` has no `{word}`", about.name));
             }
         }
         let mut met = Vec::new();
         for child in source.children(id) {
             let kind = source.kind(child).unwrap();
             let about = kinds.kind(kind);
-            if about.facts & facts::ONE == 0 {
+            if about.facts & facts::SINGLE == 0 {
                 continue;
             }
             if met.contains(&kind) {
-                let why = format!("{id} has another `{}` already", about.label);
+                let why = format!("{id} has another `{}` already", about.name);
                 found.push(Finding { node: child, reference: None, what: What::Twice, why });
             }
             met.push(kind);
@@ -116,7 +116,7 @@ fn check_each(source: &Source, ids: impl Iterator<Item = Id>) -> Vec<Finding> {
 }
 
 /// The fields of a record that are nodes of their own and have to be there.
-fn needed(kinds: &Kinds, reads: Reads) -> Vec<(Name, &str)> {
+fn needed(kinds: &Kinds, reads: Reads) -> Vec<(Identity, &str)> {
     // An enum has the fields of the case it is, which the bytes of each node say.
     if matches!(reads, Reads::Shape(at) if matches!(kinds.shapes()[at as usize], Shape::Enum(_))) {
         return Vec::new();
@@ -173,7 +173,7 @@ impl<'a> Bytes<'a> {
             Type::Text => {
                 let (mut at, mut left) = (size, Vec::new());
                 while at < length {
-                    let window = take(at, PIECE as u64)?;
+                    let window = take(at, CHUNK as u64)?;
                     at += window.len() as u64;
                     left.extend_from_slice(&window);
                     let valid = match std::str::from_utf8(&left) {
@@ -195,10 +195,10 @@ impl<'a> Bytes<'a> {
                     return of_field(format!("{count} items, and its sides say {cells}"));
                 }
                 let can_be_wrong = matches!(**item, Type::Number(Number::Bool) | Type::Shape(_));
-                if !can_be_wrong && field.says.least.is_none() && field.says.greatest.is_none() {
+                if !can_be_wrong && field.says.min.is_none() && field.says.max.is_none() {
                     return Ok(None);
                 }
-                let (mut at, window) = (size, (PIECE as u64 / one).max(1) * one);
+                let (mut at, window) = (size, (CHUNK as u64 / one).max(1) * one);
                 while at < length {
                     let bytes = take(at, window)?;
                     for (place, value) in bytes.chunks(one as usize).enumerate() {
@@ -279,10 +279,9 @@ impl<'a> Bytes<'a> {
         if number == Number::Bool && bytes[0] > 1 {
             return Err(format!("is {}, which is neither true nor false", bytes[0]));
         }
-        for (limit, side, words) in [
-            (&field.says.least, Ordering::Less, "below the least"),
-            (&field.says.greatest, Ordering::Greater, "above the greatest"),
-        ] {
+        for (limit, side, words) in
+            [(&field.says.min, Ordering::Less, "below the min"), (&field.says.max, Ordering::Greater, "above the max")]
+        {
             if let Some(limit) = limit.as_ref().filter(|limit| number.compare(bytes, limit) == Some(side)) {
                 return Err(format!("is {}, {words}, {}", number.text(bytes), number.text(limit)));
             }

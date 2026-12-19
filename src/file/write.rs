@@ -1,13 +1,13 @@
 //! Writing a source as blocks. A block that the file has already is named where it lies, so a save writes what changed.
 
+use super::chunks::AT_ONCE;
 use super::cut::{self, Cut};
-use super::index::{self, Head, Named, Part, Slot, Top};
-use super::parts::AT_ONCE;
+use super::index::{self, Chunk, Head, Named, Slot, Top};
 use super::store::{self, Place};
 use super::{Failed, File, How, beside, block};
 use crate::bytes::Writer;
 use crate::bytes::deflate::deflate;
-use crate::source::{Lost, NO_ROW, Payload, Piece, Refused, Source};
+use crate::source::{Lost, NO_ROW, Payload, PayloadChunk, Refused, Source};
 use crate::{Hash, Id};
 use std::collections::{BTreeSet, HashMap};
 use std::io::{Seek, SeekFrom, Write};
@@ -54,28 +54,28 @@ pub(super) fn pack(bytes: &[u8], level: u8) -> Option<Vec<u8>> {
 /// What a new head names.
 pub(super) struct Made {
     pub head: Head,
-    pub parts: Vec<Part>,
+    pub chunks: Vec<Chunk>,
 }
 
 impl File {
-    /// A part is as it was when it has the same tops in the same place and nothing in them changed.
-    fn same<'a>(&self, by_lead: &HashMap<Id, &'a Part>, source: &Source, group: &cut::Group) -> Option<&'a Part> {
+    /// A chunk is as it was when it has the same tops in the same place and nothing in them changed.
+    fn same<'a>(&self, by_lead: &HashMap<Id, &'a Chunk>, source: &Source, group: &cut::Group) -> Option<&'a Chunk> {
         if self.saved != source.tag.number() {
             return None;
         }
-        let part = *by_lead.get(&source.ids[group.tops[0] as usize])?;
-        let same = (part.place.is_held() || source.is_apart(group.tops[0]))
-            && part.parent == source.id_at(group.parent)
-            && part.tops.iter().map(|top| top.id).eq(group.tops.iter().map(|&row| source.ids[row as usize]))
+        let chunk = *by_lead.get(&source.ids[group.tops[0] as usize])?;
+        let same = (chunk.place.is_held() || source.is_apart(group.tops[0]))
+            && chunk.parent == source.id_at(group.parent)
+            && chunk.tops.iter().map(|top| top.id).eq(group.tops.iter().map(|&row| source.ids[row as usize]))
             && group.tops.iter().all(|&row| source.changed[row as usize] <= self.clock);
-        same.then_some(part)
+        same.then_some(chunk)
     }
 
-    fn by_lead(&self) -> HashMap<Id, &Part> {
-        self.index.parts.iter().map(|part| (part.tops[0].id, part)).collect()
+    fn by_lead(&self) -> HashMap<Id, &Chunk> {
+        self.index.chunks.iter().map(|chunk| (chunk.tops[0].id, chunk)).collect()
     }
 
-    /// Cuts a source, and reads the parts of it that are not as they were in the file. One that is not read and stays as it was
+    /// Cuts a source, and reads the chunks of it that are not as they were in the file. One that is not read and stays as it was
     /// is left alone.
     pub(super) fn cut(&self, source: &mut Source) -> Result<Cut, Failed> {
         loop {
@@ -86,11 +86,11 @@ impl File {
             let by_lead = self.by_lead();
             let moved = cut.groups.iter().filter(|group| self.same(&by_lead, source, group).is_none());
             let apart = moved.flat_map(|group| &group.tops).filter(|&&row| source.is_apart(row));
-            let parts: BTreeSet<usize> = apart.filter_map(|&row| source.part_of(source.ids[row as usize])).collect();
-            if parts.is_empty() {
+            let chunks: BTreeSet<usize> = apart.filter_map(|&row| source.chunk_of(source.ids[row as usize])).collect();
+            if chunks.is_empty() {
                 return Ok(cut);
             }
-            parts.into_iter().try_for_each(|part| source.read_part(part))?;
+            chunks.into_iter().try_for_each(|chunk| source.read_chunk(chunk))?;
         }
     }
 }
@@ -102,15 +102,15 @@ pub(super) fn write_to(source: &Source, cut: &Cut, how: How, out: &mut Out, old:
     let same = |group: &cut::Group| old?.same(&by_lead, source, group);
     let block_of = blocks_of(source, cut);
     let mut runs = runs(source, cut, &block_of, &same);
-    let mut pieces_in = pieces_in(source, cut, &block_of);
+    let mut payload_chunks_in = payload_chunks_in(source, cut, &block_of);
     let mut held = old.map(File::held).unwrap_or_default();
 
     let top = |&row: &u32| {
         let id = source.ids[row as usize];
-        let label = source.label(id).filter(|label| label.len() <= index::LABEL).map(Into::into);
-        Top { id, kind: source.rows[row as usize].kind, weight: cut.weight[row as usize], label }
+        let name = source.name(id).filter(|name| name.len() <= index::NAME).map(Into::into);
+        Top { id, kind: source.rows[row as usize].kind, weight: cut.weight[row as usize], name }
     };
-    let mut parts: Vec<Part> = Vec::with_capacity(cut.groups.len());
+    let mut chunks: Vec<Chunk> = Vec::with_capacity(cut.groups.len());
     for (some, groups) in cut.groups.chunks(AT_ONCE).enumerate() {
         let fresh: Vec<&cut::Group> = groups.iter().filter(|group| same(group).is_none()).collect();
         let made = beside::each_with(&fresh, block::Encoder::default, |encoder, group| {
@@ -123,8 +123,8 @@ pub(super) fn write_to(source: &Source, cut: &Cut, how: How, out: &mut Out, old:
             let at = some * AT_ONCE + at;
             let tops: Vec<Top> = group.tops.iter().map(top).collect();
             let runs = std::mem::take(&mut runs[at]);
-            if let Some(part) = same(group) {
-                parts.push(Part { tops, runs, ..part.clone() });
+            if let Some(chunk) = same(group) {
+                chunks.push(Chunk { tops, runs, ..chunk.clone() });
                 continue;
             }
             let (written, hash, packed) = made.next().unwrap();
@@ -133,28 +133,28 @@ pub(super) fn write_to(source: &Source, cut: &Cut, how: How, out: &mut Out, old:
                 None => out.packed(&written.bytes, packed.as_deref(), hash)?,
             };
             held.insert(hash, place);
-            let mut pieces: Vec<Place> = Vec::new();
-            for piece in std::mem::take(&mut pieces_in[at]) {
-                let hash = piece.hash();
-                if pieces.iter().any(|place| place.hash == hash) {
+            let mut payload_chunks: Vec<Place> = Vec::new();
+            for payload_chunk in std::mem::take(&mut payload_chunks_in[at]) {
+                let hash = payload_chunk.hash();
+                if payload_chunks.iter().any(|place| place.hash == hash) {
                     continue;
                 }
                 let place = match held.get(&hash) {
                     Some(place) => *place,
-                    None => match piece.bytes() {
+                    None => match payload_chunk.bytes() {
                         Ok(bytes) => out.block(&bytes, hash)?,
                         // What this copy lacks it still lacks after a save.
-                        Err(Lost::NotHeld) => Place { length: piece.len(), hash, ..Place::default() },
+                        Err(Lost::NotHeld) => Place { length: payload_chunk.len(), hash, ..Place::default() },
                         Err(lost) => return Err(lost.into()),
                     },
                 };
                 held.insert(hash, place);
-                pieces.push(place);
+                payload_chunks.push(place);
             }
             let (mut kinds, mut relations) = (written.kinds, written.relations);
             kinds.sort_unstable();
             relations.sort_unstable();
-            parts.push(Part {
+            chunks.push(Chunk {
                 place,
                 parent: source.id_at(group.parent),
                 tops,
@@ -162,24 +162,24 @@ pub(super) fn write_to(source: &Source, cut: &Cut, how: How, out: &mut Out, old:
                 kinds,
                 relations,
                 runs,
-                pieces,
+                payload_chunks,
             });
         }
     }
 
-    let named = Named::by(&parts, &source.kinds);
+    let named = Named::by(&chunks, &source.kinds);
     let kinds = index::write_kinds_as(&source.kinds, &named, how.described);
     let head = Head {
         source: source.id,
         root: source.root,
         next: source.next,
         described: how.described,
-        state: state_of(source, &named, &parts),
+        state: state_of(source, &named, &chunks),
         kinds: place(out, &held, &kinds)?,
-        pages: index::write_pages(&parts, &named).iter().map(|page| place(out, &held, page)).collect::<Result<_, _>>()?,
+        pages: index::write_pages(&chunks, &named).iter().map(|page| place(out, &held, page)).collect::<Result<_, _>>()?,
         others: Vec::new(),
     };
-    Ok(Made { head, parts })
+    Ok(Made { head, chunks })
 }
 
 /// Writes a block, or names the one there is with the same bytes.
@@ -202,22 +202,22 @@ fn blocks_of(source: &Source, cut: &Cut) -> Vec<u32> {
     block_of
 }
 
-/// The runs of ids in each block. Those of a part that is not read are what the index says of it.
-fn runs<'a>(source: &Source, cut: &Cut, block_of: &[u32], same: &dyn Fn(&cut::Group) -> Option<&'a Part>) -> Vec<Vec<(u64, u64)>> {
+/// The runs of ids in each block. Those of a chunk that is not read are what the index says of it.
+fn runs<'a>(source: &Source, cut: &Cut, block_of: &[u32], same: &dyn Fn(&cut::Group) -> Option<&'a Chunk>) -> Vec<Vec<(u64, u64)>> {
     let partly = source.is_partly_read();
     let mut all: Vec<(u64, u64, u32)> = Vec::new();
     for (id, row) in source.rows_by_id().filter(|&(_, row)| !source.is_apart(row)) {
         let block = block_of[row as usize];
         match all.last_mut() {
-            // An id of a part that is not read may lie between this one and the last, which the index knows.
+            // An id of a chunk that is not read may lie between this one and the last, which the index knows.
             Some(run) if run.2 == block && !partly => run.1 = id + 1,
             _ => all.push((id, id + 1, block)),
         }
     }
     if partly {
         for (group, at) in cut.groups.iter().zip(0..).filter(|(group, _)| source.is_apart(group.tops[0])) {
-            let part = same(group).expect("a part that is not read is as it was");
-            all.extend(part.runs.iter().map(|&(start, end)| (start, end, at)));
+            let chunk = same(group).expect("a chunk that is not read is as it was");
+            all.extend(chunk.runs.iter().map(|&(start, end)| (start, end, at)));
         }
         all.sort_unstable();
     }
@@ -233,31 +233,31 @@ fn runs<'a>(source: &Source, cut: &Cut, block_of: &[u32], same: &dyn Fn(&cut::Gr
     runs
 }
 
-/// The pieces of the large payloads in each block, in the order of its nodes.
-fn pieces_in(source: &Source, cut: &Cut, block_of: &[u32]) -> Vec<Vec<Piece>> {
-    let mut pieces = vec![Vec::new(); cut.groups.len()];
+/// The chunks of the large payloads in each block, in the order of its nodes.
+fn payload_chunks_in(source: &Source, cut: &Cut, block_of: &[u32]) -> Vec<Vec<PayloadChunk>> {
+    let mut payload_chunks = vec![Vec::new(); cut.groups.len()];
     if source.has_large() {
         for &row in &cut.order {
             if let Payload::Large(large) = source.payload_at(row) {
-                pieces[block_of[row as usize] as usize].extend_from_slice(large.pieces());
+                payload_chunks[block_of[row as usize] as usize].extend_from_slice(large.chunks());
             }
         }
     }
-    pieces
+    payload_chunks
 }
 
 /// The hash that names one exact state of a source, from its index alone (`FORMAT.md`, "What a state's hash is").
-fn state_of(source: &Source, named: &Named, parts: &[Part]) -> Hash {
+fn state_of(source: &Source, named: &Named, chunks: &[Chunk]) -> Hash {
     let mut w = Writer::new();
     w.raw(b"supersource state 1");
     w.raw(&source.id.0);
     w.svar(source.root.as_signed());
-    parts.iter().for_each(|part| w.raw(&part.place.hash.0));
+    chunks.iter().for_each(|chunk| w.raw(&chunk.place.hash.0));
     for mut list in [named.kinds(&source.kinds).collect::<Vec<_>>(), named.relations(&source.kinds).collect()] {
-        list.sort_unstable_by_key(|about| about.name);
+        list.sort_unstable_by_key(|about| about.identity);
         for about in list {
-            w.raw(&about.name.library.0);
-            w.u64(about.name.number);
+            w.raw(&about.identity.library.0);
+            w.u64(about.identity.number);
             w.raw(&source.kinds.layout(about).0);
         }
     }
@@ -272,7 +272,7 @@ pub fn state(source: &Source) -> Result<Hash, Failed> {
 
 fn whole(source: &Source, how: How, out: &mut Out) -> Result<Made, Failed> {
     if source.is_partly_read() {
-        return Err(Refused("parts of the source are not read yet".into()).into());
+        return Err(Refused("chunks of the source are not read yet".into()).into());
     }
     write_to(source, &cut::cut(source), how, out, None)
 }

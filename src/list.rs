@@ -12,7 +12,7 @@ pub fn list(source: &Source, each: &mut dyn FnMut(&str)) {
         let id = Id(id);
         line.clear();
         let name = |line: &mut String, about: &About| {
-            write!(line, "{}/{}/{}", about.name.library, about.name.number, about.label).unwrap();
+            write!(line, "{}/{}/{}", about.identity.library, about.identity.number, about.name).unwrap();
         };
         write!(line, "{id} in {} is ", source.parent(id)).unwrap();
         name(&mut line, source.kinds.kind(source.kind(id).unwrap()));

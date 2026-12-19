@@ -1,7 +1,7 @@
 //! A build: a source made from an edited one for those who read it, play it or run it, without what only its editing needs. The edited
 //! one stays as it is. `FORMAT.md`, "A build", has the rules.
 
-use crate::elsewhere::{self, Dependency};
+use crate::external::{self, Dependency};
 use crate::kinds::facts;
 use crate::own::{self, Own};
 use crate::source::Refused;
@@ -25,7 +25,7 @@ pub fn build(edited: &Source, state: Hash, locator: &str, each: Each) -> Result<
     }
     let mut made = edited.clone();
     made.id = identity(edited.id);
-    let is_editing = |id: &Id| edited.kinds.kind(edited.kind(*id).unwrap()).facts & facts::EDITING != 0;
+    let is_editing = |id: &Id| edited.kinds.kind(edited.kind(*id).unwrap()).facts & facts::EDITOR_ONLY != 0;
     for id in edited.walk(root).filter(|id| *id != root && is_editing(id)) {
         if made.kind(id).is_some() {
             made.delete(id)?;
@@ -52,7 +52,7 @@ pub fn build(edited: &Source, state: Hash, locator: &str, each: Each) -> Result<
     while let Some(at) = came_from(&made) {
         made.disconnect(root, at)?;
     }
-    let on = elsewhere::depend(&mut made, root, &Dependency { source: edited.id, state, locator: locator.into() })?;
+    let on = external::depend(&mut made, root, &Dependency { source: edited.id, state, locator: locator.into() })?;
     made.connect(root, usize::MAX, from, on, &[])?;
     made.tidy()?;
     Ok(made)
@@ -61,5 +61,5 @@ pub fn build(edited: &Source, state: Hash, locator: &str, each: Each) -> Result<
 /// What a build was made from, or `None` for a source that is none.
 pub fn made_from(source: &Source) -> Option<Dependency> {
     let from = own::targets(source, source.root(), own::BUILT_FROM).next();
-    from.and_then(|id| elsewhere::dependency(source, id))
+    from.and_then(|id| external::dependency(source, id))
 }

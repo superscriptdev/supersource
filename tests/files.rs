@@ -6,8 +6,8 @@ mod common;
 
 use common::{BYTES, Chance, FOLDER, PLACE, TAG, empty};
 use std::path::PathBuf;
-use supersource::change::{Changes, Over, Step, between};
-use supersource::elsewhere::{There, stand_for};
+use supersource::change::{Journal, Over, Step, between};
+use supersource::external::{There, stand_for};
 use supersource::file::{self, Described, File, Foreign, How, Keep};
 use supersource::kinds::Reads;
 use supersource::text::{self, Show};
@@ -46,7 +46,7 @@ fn small() -> Source {
 /// Records of every sort, declared as nodes, with nodes that have them.
 fn records() -> Source {
     let mut source = Source::new(SourceId(*b"records in files"));
-    let root = source.kinds.use_kind(supersource::kinds::Name::new(source.id, 0), "library");
+    let root = source.kinds.use_kind(supersource::kinds::Identity::new(source.id, 0), "library");
     source.add_root(root, &[]).unwrap();
     let declared = r#"library  0x   n0
   enum  {} "Ink"   @ink
@@ -57,7 +57,7 @@ fn records() -> Source {
     field  {holds f32} "x"
       unit  "metres"
     field  {holds f32} "y"
-      usual  0x0000a040
+      default  0x0000a040
       note  "Up from the floor."
   record  {} "Mark"   @mark
     field  {holds bool} "shown"
@@ -83,9 +83,9 @@ fn records() -> Source {
       --holds--> @point
   kind  {ordered true} "mark"
     --holds--> @mark
-  kind  {about true, one true} "moved"
+  kind  {single true} "moved"
     --holds--> @change
-  kind  {editing true} "grid"
+  kind  {editor_only true} "grid"
     --holds--> @grid
   kind  {} "path"
     --holds--> @path
@@ -140,7 +140,7 @@ fn many() -> Source {
     source
 }
 
-/// A payload over two pieces, in two nodes, and one that is as long as a payload in a block may be.
+/// A payload over two chunks, in two nodes, and one that is as long as a payload in a block may be.
 fn large() -> Source {
     let mut source = empty(4);
     let root = source.root();
@@ -194,27 +194,27 @@ fn make() -> Vec<(&'static str, Vec<u8>, String)> {
     torn[last] ^= 1;
     add("torn.ss", torn.clone(), &whole(&torn));
 
-    // A copy that has the whole index and one part in two.
+    // A copy that has the whole index and one chunk in two.
     let (file, source) = File::from_bytes(file::write(&many(), SMALL).unwrap()).unwrap();
-    let first: Vec<Id> = file.parts().iter().map(|part| part.tops[0].id).collect();
-    let keep = |part: &file::Part| {
-        let at = first.iter().position(|&id| id == part.tops[0].id).unwrap();
+    let first: Vec<Id> = file.chunks().iter().map(|chunk| chunk.tops[0].id).collect();
+    let keep = |chunk: &file::Chunk| {
+        let at = first.iter().position(|&id| id == chunk.tops[0].id).unwrap();
         if at.is_multiple_of(2) { Keep::Whole } else { Keep::Index }
     };
     let some = file.copy_bytes(SMALL, &keep).unwrap();
     let mut partly = source;
-    for part in (0..file.parts().len()).step_by(2) {
-        partly.read_part(part).unwrap();
+    for chunk in (0..file.chunks().len()).step_by(2) {
+        partly.read_chunk(chunk).unwrap();
     }
     all.push(("some.ss", some, listed_here(&partly, file.state())));
 
     // One block of nodes is damaged, and the index says what was in it.
-    let mut part = file::write(&many(), SMALL).unwrap();
-    let (file, _) = File::from_bytes(part.clone()).unwrap();
-    part[file.parts()[3].place.offset as usize + 20] ^= 1;
-    let mut without = File::from_bytes(part.clone()).unwrap().1;
+    let mut chunk = file::write(&many(), SMALL).unwrap();
+    let (file, _) = File::from_bytes(chunk.clone()).unwrap();
+    chunk[file.chunks()[3].place.offset as usize + 20] ^= 1;
+    let mut without = File::from_bytes(chunk.clone()).unwrap().1;
     assert_eq!(without.read_all().len(), 1);
-    all.push(("part.ss", part, listed_here(&without, file.state())));
+    all.push(("chunk.ss", chunk, listed_here(&without, file.state())));
 
     let refused = |bytes| (bytes, "refused\n".to_string());
     let plain = file::write(&small(), PLAIN).unwrap();
@@ -265,7 +265,7 @@ fn every_test_file_reads_as_the_text_beside_it() {
             std::fs::write(folder.join(name).with_extension("txt"), text).unwrap();
         }
         let (bytes, text) = changes();
-        std::fs::write(folder.join("work.ssch"), bytes).unwrap();
+        std::fs::write(folder.join("work.ssj"), bytes).unwrap();
         std::fs::write(folder.join("work.txt"), text).unwrap();
     }
     let mut met = 0;
@@ -291,9 +291,9 @@ fn every_test_file_reads_as_the_text_beside_it() {
 
 /// Three steps on `small.ss`, and what each makes of it.
 fn changes() -> (Vec<u8>, String) {
-    let path = std::env::temp_dir().join(format!("supersource-work-{}.ssch", std::process::id()));
+    let path = std::env::temp_dir().join(format!("supersource-work-{}.ssj", std::process::id()));
     let mut source = small();
-    let mut file = Changes::create(&path, &source, Over::of(&source).unwrap()).unwrap();
+    let mut file = Journal::create(&path, &source, Over::of(&source).unwrap()).unwrap();
     let mut text = format!("state {}\n", file::state(&source).unwrap());
     let mut step = |source: &mut Source, edit: &dyn Fn(&mut Source)| {
         let mut after = source.clone();
@@ -313,7 +313,7 @@ fn changes() -> (Vec<u8>, String) {
     step(&mut source, &|source| {
         let reads = source.kinds.kind(TAG).reads;
         source.kinds.describe(TAG, 0, reads);
-        source.kinds.rename(TAG, "label");
+        source.kinds.rename(TAG, "name");
         let root = source.root();
         source.add_last(root, TAG, &[]).unwrap();
         source.retype(Id::new(2), BYTES).unwrap();
@@ -330,7 +330,7 @@ fn the_file_of_changes_makes_each_state_it_says() {
     let want = std::fs::read_to_string(folder.join("work.txt")).unwrap();
     let mut source = whole(&std::fs::read(folder.join("small.ss")).unwrap());
     let mut states = vec![file::state(&source).unwrap()];
-    let file = Changes::open(folder.join("work.ssch")).unwrap();
+    let file = Journal::open(folder.join("work.ssj")).unwrap();
     for step in file.steps(&mut source.kinds).unwrap() {
         step.apply(&mut source).unwrap();
         states.push(file::state(&source).unwrap());
@@ -351,7 +351,7 @@ fn the_records_in_a_file_say_what_they_hold() {
     assert!(shown.contains("| 4 5 65535") && shown.contains("moved  {y 2}") && shown.contains("--near {x 4, y 4}-->"));
     assert!(supersource::check::check(&source).iter().all(|one| one.node == source.root()));
     let read: &Kinds = &whole(&file::write(&source, SMALL).unwrap()).kinds;
-    let mark = |kinds: &Kinds| kinds.kinds().iter().find(|about| about.label == "mark").map(|about| kinds.layout(about)).unwrap();
+    let mark = |kinds: &Kinds| kinds.kinds().iter().find(|about| about.name == "mark").map(|about| kinds.layout(about)).unwrap();
     assert_eq!(mark(read), mark(&source.kinds));
     assert_ne!(mark(read), read.layout_of(Reads::Unknown));
 }

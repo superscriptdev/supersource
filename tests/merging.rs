@@ -8,7 +8,7 @@ use std::collections::HashSet;
 use supersource::change::{Decision, How, Merged, What, merge};
 use supersource::file::{self, How as Written};
 use supersource::kinds::shape::{Field, Number, Record, Shape, Type};
-use supersource::kinds::{Name, Of, Reads, facts};
+use supersource::kinds::{Identity, Of, Reads, facts};
 use supersource::{Id, Kind, Payload, Relation, Source};
 
 const USES: Relation = Relation(1);
@@ -314,13 +314,13 @@ fn a_kind_and_what_it_holds_go_together() {
         &common,
         |ours| ours.set_payload(ids[0], b"words").unwrap(),
         |theirs| {
-            heading = theirs.kinds.use_kind(Name::made(LIBRARY, "heading"), "heading");
+            heading = theirs.kinds.use_kind(Identity::made(LIBRARY, "heading"), "heading");
             let reads = theirs.kinds.kind(FOLDER).reads;
             theirs.kinds.describe(heading, 0, reads);
             theirs.retype(ids[0], heading).unwrap();
         },
     );
-    let kind = result.source.kinds.find(Name::made(LIBRARY, "heading"));
+    let kind = result.source.kinds.find(Identity::made(LIBRARY, "heading"));
     assert_eq!((result.source.kind(ids[0]), text(&result.source, ids[0])), (kind, "words".into()));
     assert_eq!(said(&result), []);
     // A record has no place for our words.
@@ -345,7 +345,7 @@ fn a_record_that_one_side_gave_a_field_takes_what_the_other_put_in_it() {
         let fields = fields.map(|(name, at)| Field::new(name, Type::Number(Number::F32), at * 4)).collect();
         let shape = Record { size: 16, align: 4, fields, name: "Place".into(), ..Record::default() };
         let shape = side.kinds.add_shape(Shape::Record(shape)).unwrap();
-        side.say(Of::Kind(PLACE), "place", facts::ABOUT, Reads::Shape(shape));
+        side.say(Of::Kind(PLACE), "place", facts::ORDERED, Reads::Shape(shape));
         side.set_payload(first, &[[0u8; 12].as_slice(), &[9; 4]].concat()).unwrap();
     };
     let new = Cell::new(Id::NONE);

@@ -1,21 +1,21 @@
 //! A source, or a part of one, as text.
 
-use super::{Labels, print, quote};
+use super::{Names, print, quote};
 use crate::source::{Held, Lost, Payload, Reference};
 use crate::{Id, Source, hex, tree};
 
 /// How much of a source is printed.
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Show {
-    /// Long bodies too, which stand as how many bytes they have otherwise, and fields that have their usual value.
+    /// Long bodies too, which stand as how many bytes they have otherwise, and fields that have their default.
     pub whole: bool,
     /// How many levels under the first node. A node with children that are left out has `...` in their place.
     pub depth: Option<usize>,
 }
 
-/// Prints a node and what is under it, a line at a time. A part that is not read yet is left out, as a level too deep is.
+/// Prints a node and what is under it, a line at a time. A chunk that is not read yet is left out, as a level too deep is.
 pub fn cat(source: &Source, top: Id, show: Show, each: &mut dyn FnMut(&str)) -> Result<(), Lost> {
-    let labels = Labels::of(&source.kinds);
+    let names = Names::of(&source.kinds);
     let mut left = vec![(top, 0usize)];
     let mut line = String::new();
     while let Some((id, depth)) = left.pop() {
@@ -23,7 +23,7 @@ pub fn cat(source: &Source, top: Id, show: Show, each: &mut dyn FnMut(&str)) -> 
         let kind = source.kind(id).ok_or_else(|| Lost::Damaged(format!("there is no {id}")))?;
         line.clear();
         line.push_str(&indent);
-        labels.kind(&mut line, kind, if id == top { None } else { source.kind(source.parent(id)) });
+        names.kind(&mut line, kind, if id == top { None } else { source.kind(source.parent(id)) });
         let is_here = source.held(id) == Held::Here;
         let (payload, rows) = if is_here {
             print(&source.kinds, source.kinds.kind(kind).reads, source.payload(id), show.whole)?
@@ -43,7 +43,7 @@ pub fn cat(source: &Source, top: Id, show: Show, each: &mut dyn FnMut(&str)) -> 
             line.clear();
             line.push_str(&indent);
             line.push_str("  --");
-            reference(source, &labels, &mut line, one)?;
+            reference(source, &names, &mut line, one)?;
             each(&line);
         }
         let is_cut = show.depth == Some(depth) && source.children(id).len() > 0;
@@ -59,12 +59,12 @@ pub fn cat(source: &Source, top: Id, show: Show, each: &mut dyn FnMut(&str)) -> 
 }
 
 /// What comes after the two dashes of a reference.
-fn reference(source: &Source, labels: &Labels, line: &mut String, one: Reference) -> Result<(), Lost> {
-    labels.relation(line, one.relation);
+fn reference(source: &Source, names: &Names, line: &mut String, one: Reference) -> Result<(), Lost> {
+    names.relation(line, one.relation);
     if one.target.is_none() {
         line.push_str("--> unbound ");
         match std::str::from_utf8(one.data) {
-            Ok(label) => quote(line, label),
+            Ok(name) => quote(line, name),
             Err(_) => line.push_str(&format!("0x{}", hex(one.data))),
         }
         return Ok(());

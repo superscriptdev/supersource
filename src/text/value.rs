@@ -155,7 +155,7 @@ const MOST_DIGITS: usize = 64;
 const IN_A_ROW: usize = 16;
 
 /// A payload as it goes on its node's line, with the rows that go under it. Reading it back gives the same bytes. Unless the
-/// `whole` is asked for, a long body stands as how many bytes it has, and a field with its usual value is left out.
+/// `whole` is asked for, a long body stands as how many bytes it has, and a field with its default is left out.
 pub fn print(kinds: &Kinds, reads: Reads, payload: Payload, whole: bool) -> Result<(String, Vec<String>), Lost> {
     if payload.is_empty() {
         let line = match reads {
@@ -258,7 +258,7 @@ pub fn one(kinds: &Kinds, holds: &Type, bytes: &[u8]) -> Option<String> {
 
 struct Printer<'a> {
     kinds: &'a Kinds,
-    /// Fields with their usual value are written too.
+    /// Fields with their default are written too.
     whole: bool,
 }
 
@@ -342,7 +342,7 @@ impl Printer<'_> {
                         bytes[at / 8] & 1 << (at % 8) == 0
                     } else {
                         let lies = field.offset as usize..(field.offset + size * field.count) as usize;
-                        !self.whole && field.says.usual.as_deref() == Some(&bytes[lies])
+                        !self.whole && field.says.default.as_deref() == Some(&bytes[lies])
                     };
                     if is_left_out {
                         continue;
@@ -455,7 +455,7 @@ impl Reading<'_> {
         }
         let shapes = self.kinds.shapes();
         let shape = &shapes[at as usize];
-        let mut bytes = self.usual(shape);
+        let mut bytes = self.default(shape);
         let Shape::Record(record) = shape else {
             self.shape(shape, line, &mut bytes).map_err(on_line)?;
             return given(bytes);
@@ -493,7 +493,7 @@ impl Reading<'_> {
             for &(at, row) in rows {
                 let mut row = Cursor::new(row);
                 while !row.rest().is_empty() {
-                    let mut value = self.usual_of(item, size);
+                    let mut value = self.default_of(item, size);
                     self.value(item, &mut row, &mut value).map_err(|why| (Some(at), why))?;
                     bytes.extend(value);
                 }
@@ -514,7 +514,7 @@ impl Reading<'_> {
         }
         for &(at, row) in rows {
             let mut row = Cursor::new(row);
-            let mut value = self.usual_of(item, size);
+            let mut value = self.default_of(item, size);
             for (place, (_, field, size)) in columns.iter().enumerate() {
                 let separated = if place == 0 { Ok(()) } else { row.expect(",") };
                 separated.and_then(|()| self.field(field, *size, &mut row, &mut value)).map_err(|why| (Some(at), why))?;
@@ -527,18 +527,18 @@ impl Reading<'_> {
         Ok(())
     }
 
-    /// What the bytes of a shape are where nothing is said: the usual value of each field, and the first case of an enum that has
+    /// What the bytes of a shape are where nothing is said: the default of each field, and the first case of an enum that has
     /// none for zero.
-    fn usual(&self, shape: &Shape) -> Vec<u8> {
+    fn default(&self, shape: &Shape) -> Vec<u8> {
         let mut bytes = vec![0; shape.size() as usize];
         match shape {
             Shape::Record(record) if !record.partial => {
                 for (_, field, size) in flat(record, self.kinds.shapes()) {
                     let into = &mut bytes[field.offset as usize..][..(size * field.count) as usize];
-                    match &field.says.usual {
-                        Some(usual) => into.copy_from_slice(usual),
+                    match &field.says.default {
+                        Some(default) => into.copy_from_slice(default),
                         None if size > 0 => {
-                            let one = self.usual_of(&field.holds, size as usize);
+                            let one = self.default_of(&field.holds, size as usize);
                             into.chunks_mut(size as usize).for_each(|into| into.copy_from_slice(&one));
                         }
                         None => {}
@@ -555,8 +555,8 @@ impl Reading<'_> {
         bytes
     }
 
-    fn usual_of(&self, holds: &Type, size: usize) -> Vec<u8> {
-        if let Type::Shape(at) = holds { self.usual(&self.kinds.shapes()[*at as usize]) } else { vec![0; size] }
+    fn default_of(&self, holds: &Type, size: usize) -> Vec<u8> {
+        if let Type::Shape(at) = holds { self.default(&self.kinds.shapes()[*at as usize]) } else { vec![0; size] }
     }
 
     fn shape(&self, shape: &Shape, line: &mut Cursor, into: &mut [u8]) -> Got {
@@ -601,7 +601,7 @@ impl Reading<'_> {
                 into[..value.len()].copy_from_slice(&value);
                 let Some(of_case) = case.record.map(|at| &shapes[at as usize]) else { return Ok(()) };
                 let into = &mut into[enum_.room as usize..][..of_case.size() as usize];
-                into.copy_from_slice(&self.usual(of_case));
+                into.copy_from_slice(&self.default(of_case));
                 self.shape(of_case, line, into)
             }
         }

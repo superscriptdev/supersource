@@ -38,7 +38,7 @@ A reference is an entry in its node's ordered list with no identity of its own, 
 is for the application to decide.
 
 **payload**: A node's own bytes. Its kind's record says how to read them. A payload of more than 64 KB is **large** and lies in
-pieces of 1 MB, which are read when they are asked for.
+chunks of 1 MB, which are read when they are asked for.
 
 ## Identity
 
@@ -53,7 +53,7 @@ a deliberate act.
 **state's hash**: A SHA-256 of a state. The source id says which source, and the state's hash which version of it.
 
 **tree's hash**: A SHA-256 of a node and all that is under it, the same wherever the tree lies and whatever ids it has inside. It
-tells in one comparison whether a part changed.
+tells in one comparison whether anything in it changed.
 
 ## Kinds and records
 
@@ -63,7 +63,7 @@ node it is.
 **identity of a kind**: The source id of the library that declares it and a number there. A rename keeps it. Relations, records,
 enums, cases and fields have one too.
 
-**label**: What a kind or a relation is called. Two kinds may have one label.
+**name**: What a kind or a relation is called. Two kinds may have one name, and their identities tell them apart.
 
 **library**: A source that declares kinds. Any source can.
 
@@ -81,18 +81,18 @@ node of its own whose kind is the field.
 **layout**: Where the bytes of a record or an enum lie. Two with one layout read the same bytes alike, whatever they say of them beside
 that, and a layout has a hash.
 
-**usual value**: What a field is where nobody says. A new field has it in the nodes that were there before it.
+**default**: What a field is where nobody says. A new field has it in the nodes that were there before it.
 
 **unset**: A field of a record whose fields may be missing, when it is. So a record can say one field of another alone.
 
-**fact**: A yes or no that a kind says of its nodes: that the order of their children counts, that they are about the node they lie
-in, that a node holds one at most, that they are for editing alone, or that what is in them is bytes to keep.
+**fact**: A yes or no that a kind says of its nodes: that the order of their children counts, that a node
+holds one at most, or that they are for the editor alone.
 
 ## Beyond one source
 
 **dependency**: A node that says once which other source this one names, in which state, and where to look for it.
 
-**elsewhere**: A node that stands for one node of a dependency. References point at it as at any other node.
+**external**: A node that stands for one node of a dependency. References point at it as at any other node.
 
 **locator**: Where to look for a dependency. The source id and the state's hash say whether what is found is it.
 
@@ -102,19 +102,17 @@ in, that a node holds one at most, that they are for editing alone, or that what
 
 ## On disk
 
-**block**: A run of bytes with a hash. Nodes, pieces of large payloads, the index and what the kinds are lie in blocks.
+**block**: A run of bytes with a hash. Nodes, chunks of large payloads, the index and what the kinds are lie in blocks.
 
-**part**: A block of nodes as the index knows it: which nodes it holds, which kinds, and where it lies. A source can be read a part
-at a time.
+**chunk**: What a file is read and saved by: a block of nodes that lie near each other, or a megabyte of a large payload. The index says
+what is in each and where it lies, so a source can be read a chunk at a time.
 
-**piece**: One megabyte of a large payload, or what is left at its end.
-
-**index**: The list of every part. It is enough to show what a source holds, and to ask for the rest.
+**index**: The list of every chunk. It is enough to show what a source holds, and to ask for the rest.
 
 **head**: The block that says what a file holds now. A save writes a new one, and two **slots** at the start of the file say which is
 the newest.
 
-**copy**: A file of the same state, which may lack some of the parts and knows which.
+**copy**: A file of the same state, which may lack some of the chunks and knows which.
 
 **dead**: Said of bytes in a file that no head names, since a save wrote others in their place. Compacting a file leaves them out.
 
@@ -129,7 +127,7 @@ record or enum, or that with notes and units.
 
 **step**: Changes that are made together or not at all. Making one answers the step that takes it back.
 
-**file of changes**: Steps that stand on one state of a source. Work since the last save, work done away from others, and a proposal
+**journal**: Steps that stand on one state of a source. Work since the last save, work done away from others, and a proposal
 are all this.
 
 **merge**: Two states that came from one, put together. What both sides changed is a **decision**, and where they can't both stand it

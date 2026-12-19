@@ -1,9 +1,9 @@
-//! A step as bytes, which stand in a file of changes and in a message (`FORMAT.md`, "A step").
+//! A step as bytes, which stand in a journal and in a message (`FORMAT.md`, "A step").
 
 use super::{Change, Note, Step};
 use crate::bytes::{Read, Reader, Writer};
 use crate::file::{read_kinds, write_kinds};
-use crate::kinds::{About, Kind, Kinds, Name, Of, Relation};
+use crate::kinds::{About, Identity, Kind, Kinds, Of, Relation};
 use crate::source::{Content, MOST_DATA, Source};
 use crate::{Id, SourceId, corrupt};
 use std::collections::HashSet;
@@ -26,8 +26,8 @@ const SAY_RELATION: u8 = 12;
 /// Which kinds and relations the reader of some steps knows, so each is described to it once.
 #[derive(Clone, Debug, Default)]
 pub struct Known {
-    kinds: HashSet<Name>,
-    relations: HashSet<Name>,
+    kinds: HashSet<Identity>,
+    relations: HashSet<Identity>,
 }
 
 impl Known {
@@ -35,8 +35,8 @@ impl Known {
     pub fn of(source: &Source) -> Known {
         let (kinds, relations) = source.used();
         Known {
-            kinds: kinds.map(|kind| source.kinds.kind(kind).name).collect(),
-            relations: relations.map(|relation| source.kinds.relation(relation).name).collect(),
+            kinds: kinds.map(|kind| source.kinds.kind(kind).identity).collect(),
+            relations: relations.map(|relation| source.kinds.relation(relation).identity).collect(),
         }
     }
 }
@@ -78,7 +78,7 @@ fn write_content(w: &mut Writer, content: &Content) -> Result<(), crate::source:
     w.uvar(content.payload().len());
     match content {
         Content::Small(bytes) => w.raw(bytes),
-        Content::Large(large) => large.pieces().iter().try_for_each(|piece| piece.bytes().map(|bytes| w.raw(&bytes)))?,
+        Content::Large(large) => large.chunks().iter().try_for_each(|chunk| chunk.bytes().map(|bytes| w.raw(&bytes)))?,
     }
     Ok(())
 }
@@ -174,26 +174,26 @@ impl Step {
             let reads = told.adopt_about(kinds, about);
             match of {
                 Of::Kind(_) => {
-                    let kind = told.use_kind(about.name, &about.label);
-                    told.rename(kind, &about.label);
+                    let kind = told.use_kind(about.identity, &about.name);
+                    told.rename(kind, &about.name);
                     told.describe(kind, about.facts, reads.reads);
-                    known.kinds.insert(about.name);
+                    known.kinds.insert(about.identity);
                 }
                 Of::Relation(_) => {
-                    let relation = told.use_relation(about.name, &about.label);
-                    told.rename_relation(relation, &about.label);
+                    let relation = told.use_relation(about.identity, &about.name);
+                    told.rename_relation(relation, &about.name);
                     told.describe_relation(relation, reads.reads);
-                    known.relations.insert(about.name);
+                    known.relations.insert(about.identity);
                 }
             }
         }
         for about in named.kinds.iter().map(|&kind| kinds.kind(kind)) {
-            if known.kinds.insert(about.name) {
+            if known.kinds.insert(about.identity) {
                 told.adopt_kind(kinds, about);
             }
         }
         for about in named.relations.iter().map(|&relation| kinds.relation(relation)) {
-            if known.relations.insert(about.name) {
+            if known.relations.insert(about.identity) {
                 told.adopt_relation(kinds, about);
             }
         }
@@ -203,15 +203,15 @@ impl Step {
         let told = if told.kinds().is_empty() && told.relations().is_empty() { Vec::new() } else { write_kinds(&told) };
         w.uvar(told.len() as u64);
         w.raw(&told);
-        let names: Vec<Name> = named.kinds.iter().map(|&kind| kinds.kind(kind).name).collect();
-        let related: Vec<Name> = named.relations.iter().map(|&relation| kinds.relation(relation).name).collect();
+        let called: Vec<Identity> = named.kinds.iter().map(|&kind| kinds.kind(kind).identity).collect();
+        let related: Vec<Identity> = named.relations.iter().map(|&relation| kinds.relation(relation).identity).collect();
         let mut libraries: Vec<SourceId> = Vec::new();
-        for name in names.iter().chain(&related) {
-            place(&mut libraries, name.library);
+        for identity in called.iter().chain(&related) {
+            place(&mut libraries, identity.library);
         }
         w.uvar(libraries.len() as u64);
         libraries.iter().for_each(|library| w.raw(&library.0));
-        for list in [names, related] {
+        for list in [called, related] {
             w.uvar(list.len() as u64);
             for name in list {
                 w.uvar(place(&mut libraries, name.library));
@@ -232,7 +232,7 @@ impl Step {
         }
         let length = r.count(1, "what a step says of kinds")?;
         let told = if length > 0 { read_kinds(r.take(length)?)? } else { Kinds::default() };
-        let (names, related) = read_names(r)?;
+        let (names, related) = read_identities(r)?;
         if kinds.kinds().len() + names.len() > crate::kinds::MOST || kinds.relations().len() + related.len() > crate::kinds::MOST {
             return corrupt!("a step names more kinds than a source has room for");
         }
@@ -273,10 +273,10 @@ impl Step {
             let what = r.u8()?;
             if what == SAY_KIND || what == SAY_RELATION {
                 let of = if what == SAY_KIND { Of::Kind(kind(r)?) } else { Of::Relation(relation(r)?) };
-                let name = kinds.about(of).name;
+                let identity = kinds.about(of).identity;
                 let about = match of {
-                    Of::Kind(_) => told.find(name).map(|kind| told.kind(kind)),
-                    Of::Relation(_) => told.find_relation(name).map(|relation| told.relation(relation)),
+                    Of::Kind(_) => told.find(identity).map(|kind| told.kind(kind)),
+                    Of::Relation(_) => told.find_relation(identity).map(|relation| told.relation(relation)),
                 };
                 let Some(about): Option<&About> = about else {
                     return corrupt!("a step says something of a kind and does not hold what");
@@ -323,7 +323,7 @@ fn read_id(number: u64) -> Read<Id> {
     Ok(Id(number))
 }
 
-fn read_names(r: &mut Reader) -> Read<(Vec<Name>, Vec<Name>)> {
+fn read_identities(r: &mut Reader) -> Read<(Vec<Identity>, Vec<Identity>)> {
     let mut libraries = Vec::new();
     for _ in 0..r.count(16, "the libraries of a step")? {
         libraries.push(r.source_id()?);
@@ -335,7 +335,7 @@ fn read_names(r: &mut Reader) -> Read<(Vec<Name>, Vec<Name>)> {
             let Some(&library) = libraries.get(library as usize) else {
                 return corrupt!("a step names library {library} of {}", libraries.len());
             };
-            list.push(Name::new(library, r.u64()?));
+            list.push(Identity::new(library, r.u64()?));
         }
     }
     let [kinds, relations] = lists;

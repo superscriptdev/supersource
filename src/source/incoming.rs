@@ -9,14 +9,14 @@ pub struct Incoming {
     /// The row that holds each reference, and which of its references it is.
     from: Vec<(u32, u32)>,
     /// References whose node is not here, by the id they name.
-    elsewhere: Vec<(Id, u32, u32)>,
+    missing: Vec<(Id, u32, u32)>,
     clock: u32,
 }
 
 impl Incoming {
     pub fn of(source: &Source) -> Incoming {
         let mut starts = vec![0u32; source.rows.len() + 1];
-        let mut elsewhere = Vec::new();
+        let mut missing = Vec::new();
         // Each target's row is looked up once and kept, since finding it is most of the work.
         let mut targets = Vec::with_capacity(source.links.len());
         for row in 0..source.rows.len() as u32 {
@@ -26,7 +26,7 @@ impl Incoming {
             for (place, link) in source.link_run(row).iter().enumerate() {
                 match source.row(link.target) {
                     NO_ROW if link.target.is_none() => {}
-                    NO_ROW => elsewhere.push((link.target, row, place as u32)),
+                    NO_ROW => missing.push((link.target, row, place as u32)),
                     target => {
                         starts[target as usize + 1] += 1;
                         targets.push((target, row, place as u32));
@@ -42,8 +42,8 @@ impl Incoming {
             from[*at as usize] = (row, place);
             *at += 1;
         }
-        elsewhere.sort_unstable();
-        Incoming { starts, from, elsewhere, clock: source.clock }
+        missing.sort_unstable();
+        Incoming { starts, from, missing, clock: source.clock }
     }
 
     /// Whether the source is as it was when this was made.
@@ -55,9 +55,8 @@ impl Incoming {
     pub fn at<'a>(&'a self, source: &'a Source, id: Id) -> impl Iterator<Item = (Id, usize)> + 'a {
         let row = source.row(id);
         let run = if row == NO_ROW { 0..0 } else { self.starts[row as usize] as usize..self.starts[row as usize + 1] as usize };
-        let first = self.elsewhere.partition_point(|&(target, ..)| target < id);
-        let gone =
-            self.elsewhere[first..].iter().take_while(move |&&(target, ..)| target == id).map(|&(_, row, place)| (row, place));
+        let first = self.missing.partition_point(|&(target, ..)| target < id);
+        let gone = self.missing[first..].iter().take_while(move |&&(target, ..)| target == id).map(|&(_, row, place)| (row, place));
         self.from[run].iter().copied().chain(gone).map(|(row, place)| (source.ids[row as usize], place as usize))
     }
 }

@@ -1,7 +1,7 @@
-//! Copies of a file that hold some of its parts, and giving one the parts it lacks.
+//! Copies of a file that hold some of its chunks, and giving one the chunks it lacks.
 
-use super::index::{self, Head, Named, Part};
-use super::parts::{AT_ONCE, Index};
+use super::chunks::{AT_ONCE, Index};
+use super::index::{self, Chunk, Head, Named};
 use super::store::{Place, Store};
 use super::write::{Made, Out, file_at, file_bytes, pack, place};
 use super::{Failed, File, How, beside, read_kinds};
@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
-/// What a copy holds of a part.
+/// What a copy holds of a chunk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Keep {
     /// What the index says of it, so it can be asked for.
@@ -23,13 +23,13 @@ pub enum Keep {
 }
 
 impl File {
-    /// Writes another file of the same state, which holds what `keep` says of each part. A copy to read a part at a time starts
+    /// Writes another file of the same state, which holds what `keep` says of each chunk. A copy to read a chunk at a time starts
     /// with [`Keep::Index`] of them all.
-    pub fn copy(&self, path: impl AsRef<Path>, how: How, keep: &dyn Fn(&Part) -> Keep) -> Result<(), Failed> {
+    pub fn copy(&self, path: impl AsRef<Path>, how: How, keep: &dyn Fn(&Chunk) -> Keep) -> Result<(), Failed> {
         file_at(path.as_ref(), how, |out| self.copy_to(out, how, keep))
     }
 
-    pub fn copy_bytes(&self, how: How, keep: &dyn Fn(&Part) -> Keep) -> Result<Vec<u8>, Failed> {
+    pub fn copy_bytes(&self, how: How, keep: &dyn Fn(&Chunk) -> Keep) -> Result<Vec<u8>, Failed> {
         file_bytes(how, |out| self.copy_to(out, how, keep))
     }
 
@@ -49,21 +49,23 @@ impl File {
     fn moved_to(&mut self, store: Store) -> Result<(), Failed> {
         let (file, _) = File::of(store)?;
         // The kinds keep the numbers they have here, which the source this file is saved from has too.
-        let parts = self.index.parts.iter().zip(&file.index.parts);
-        let parts = parts.map(|(old, new)| Part { place: new.place, pieces: new.pieces.clone(), ..old.clone() }).collect();
-        self.index = Index::new(file.index.store.clone(), parts);
+        let chunks = self.index.chunks.iter().zip(&file.index.chunks);
+        let chunks = chunks
+            .map(|(old, new)| Chunk { place: new.place, payload_chunks: new.payload_chunks.clone(), ..old.clone() })
+            .collect();
+        self.index = Index::new(file.index.store.clone(), chunks);
         (self.slot, self.newest, self.head, self.fell_back) = (file.slot, file.slot, file.head, false);
         Ok(())
     }
 
-    fn copy_to(&self, out: &mut Out, how: How, keep: &dyn Fn(&Part) -> Keep) -> Result<Head, Failed> {
+    fn copy_to(&self, out: &mut Out, how: How, keep: &dyn Fn(&Chunk) -> Keep) -> Result<Head, Failed> {
         let mut wanted: Vec<Place> = Vec::new();
         let mut met = HashSet::new();
-        for part in &self.index.parts {
-            let keep = keep(part);
-            let nodes = [part.place].into_iter().filter(|_| keep >= Keep::Nodes);
-            let pieces = part.pieces.iter().copied().filter(|_| keep == Keep::Whole);
-            wanted.extend(nodes.chain(pieces).filter(|place| place.is_held() && met.insert(place.hash)));
+        for chunk in &self.index.chunks {
+            let keep = keep(chunk);
+            let nodes = [chunk.place].into_iter().filter(|_| keep >= Keep::Nodes);
+            let payload_chunks = chunk.payload_chunks.iter().copied().filter(|_| keep == Keep::Whole);
+            wanted.extend(nodes.chain(payload_chunks).filter(|place| place.is_held() && met.insert(place.hash)));
         }
         let mut held: HashMap<Hash, Place> = HashMap::new();
         for some in wanted.chunks(AT_ONCE) {
@@ -84,17 +86,18 @@ impl File {
             let place = if place.is_held() { out.block(&self.index.store.read(&place)?, place.hash)? } else { place };
             others.push((what, place));
         }
-        let parts = moved(&self.index.parts, &held);
-        let named = Named::by(&parts, &self.kinds);
+        let chunks = moved(&self.index.chunks, &held);
+        let named = Named::by(&chunks, &self.kinds);
         let kinds = out_block(out, &index::write_kinds_as(&self.kinds, &named, described))?;
-        let pages = index::write_pages(&parts, &named).iter().map(|page| out_block(out, page)).collect::<Result<_, _>>()?;
+        let pages = index::write_pages(&chunks, &named).iter().map(|page| out_block(out, page)).collect::<Result<_, _>>()?;
         Ok(Head { described, kinds, pages, others, ..self.head.clone() })
     }
 
     /// Every block the index names that this copy does not hold, each once.
     pub fn missing(&self) -> Vec<Place> {
         let mut met = HashSet::new();
-        let places = self.index.parts.iter().flat_map(|part| [part.place].into_iter().chain(part.pieces.iter().copied()));
+        let places =
+            self.index.chunks.iter().flat_map(|chunk| [chunk.place].into_iter().chain(chunk.payload_chunks.iter().copied()));
         places.filter(|place| !place.is_held() && met.insert(place.hash)).collect()
     }
 
@@ -119,10 +122,10 @@ impl File {
             for (hash, bytes) in blocks {
                 held.insert(hash, out.block(bytes, hash)?);
             }
-            let parts = moved(&file.index.parts, &held);
-            let named = Named::by(&parts, &file.kinds);
-            let pages = index::write_pages(&parts, &named).iter().map(|page| place(out, &held, page)).collect::<Result<_, _>>()?;
-            Ok((Made { head: Head { pages, ..file.head.clone() }, parts }, file.kinds.clone()))
+            let chunks = moved(&file.index.chunks, &held);
+            let named = Named::by(&chunks, &file.kinds);
+            let pages = index::write_pages(&chunks, &named).iter().map(|page| place(out, &held, page)).collect::<Result<_, _>>()?;
+            Ok((Made { head: Head { pages, ..file.head.clone() }, chunks }, file.kinds.clone()))
         })?;
         if let Some(index) = source.unread.index.as_mut().filter(|index| Arc::ptr_eq(index, &before)) {
             *index = self.index.clone();
@@ -140,20 +143,20 @@ impl File {
         }
         self.append(how, |file, out| {
             let mut held = file.held();
-            for place in other.index.parts.iter().flat_map(|part| [&part.place].into_iter().chain(&part.pieces)) {
+            for place in other.index.chunks.iter().flat_map(|chunk| [&chunk.place].into_iter().chain(&chunk.payload_chunks)) {
                 if place.is_held() && !held.contains_key(&place.hash) {
                     held.insert(place.hash, out.block(&other.index.store.read(place)?, place.hash)?);
                 }
             }
-            let parts = moved(&other.index.parts, &held);
+            let chunks = moved(&other.index.chunks, &held);
             let mut carry = |from: &Place| -> Result<Place, Failed> {
                 if from.is_held() { place(out, &held, &other.index.store.read(from)?) } else { Ok(*from) }
             };
             let kinds = carry(&other.head.kinds)?;
             let others = other.head.others.iter().map(|(what, from)| Ok((*what, carry(from)?))).collect::<Result<_, Failed>>()?;
-            let named = Named::by(&parts, &other.kinds);
-            let pages = index::write_pages(&parts, &named).iter().map(|page| place(out, &held, page)).collect::<Result<_, _>>()?;
-            Ok((Made { head: Head { kinds, pages, others, ..other.head.clone() }, parts }, other.kinds.clone()))
+            let named = Named::by(&chunks, &other.kinds);
+            let pages = index::write_pages(&chunks, &named).iter().map(|page| place(out, &held, page)).collect::<Result<_, _>>()?;
+            Ok((Made { head: Head { kinds, pages, others, ..other.head.clone() }, chunks }, other.kinds.clone()))
         })?;
         self.foreign = other.foreign.clone();
         // The source that this file was saved from is not what it holds now.
@@ -161,16 +164,16 @@ impl File {
         Ok(())
     }
 
-    /// The source the file holds, with every part to be read.
+    /// The source the file holds, with every chunk to be read.
     pub fn source(&self) -> Result<Source, Failed> {
         let kinds = read_kinds(&self.index.store.read(&self.head.kinds)?)?;
         // Its kinds have the numbers of the file, which those of the source it was saved from may not be.
-        let named = Named::by(&self.index.parts, &self.kinds);
-        let mut parts = Vec::with_capacity(self.index.parts.len());
-        for page in index::write_pages(&self.index.parts, &named) {
-            index::read_page(&page, &kinds, &mut parts)?;
+        let named = Named::by(&self.index.chunks, &self.kinds);
+        let mut chunks = Vec::with_capacity(self.index.chunks.len());
+        for page in index::write_pages(&self.index.chunks, &named) {
+            index::read_page(&page, &kinds, &mut chunks)?;
         }
-        super::parts::stand_ins(&self.head, kinds, &Index::new(self.index.store.clone(), parts))
+        super::chunks::stand_ins(&self.head, kinds, &Index::new(self.index.store.clone(), chunks))
     }
 }
 
@@ -178,9 +181,13 @@ fn out_block(out: &mut Out, bytes: &[u8]) -> Result<Place, Failed> {
     out.block(bytes, Hash::of(bytes))
 }
 
-/// The parts with every block where it lies now, and nowhere when it is not held.
-fn moved(parts: &[Part], held: &HashMap<Hash, Place>) -> Vec<Part> {
+/// The chunks with every block where it lies now, and nowhere when it is not held.
+fn moved(chunks: &[Chunk], held: &HashMap<Hash, Place>) -> Vec<Chunk> {
     let place = |place: &Place| held.get(&place.hash).copied().unwrap_or(Place { offset: 0, stored: 0, ..*place });
-    let moved = |part: &Part| Part { place: place(&part.place), pieces: part.pieces.iter().map(place).collect(), ..part.clone() };
-    parts.iter().map(moved).collect()
+    let moved = |chunk: &Chunk| Chunk {
+        place: place(&chunk.place),
+        payload_chunks: chunk.payload_chunks.iter().map(place).collect(),
+        ..chunk.clone()
+    };
+    chunks.iter().map(moved).collect()
 }

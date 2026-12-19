@@ -108,14 +108,7 @@ pub const VERBS: &[Verb] = &[
         words: (2, 2),
         does: look::diff,
     },
-    Verb {
-        name: "changes",
-        takes: "<file of changes>",
-        about: "the steps in a file of changes",
-        flags: &[],
-        words: (1, 1),
-        does: look::changes,
-    },
+    Verb { name: "journal", takes: "<journal>", about: "the steps in a journal", flags: &[], words: (1, 1), does: look::journal },
     Verb {
         name: "new",
         takes: "<file> [--root <kind>] [--text <words>] [--kinds <source>]... [--id <32 digits>]",
@@ -133,12 +126,12 @@ pub const VERBS: &[Verb] = &[
         does: write::put,
     },
     Verb {
-        name: "declare",
+        name: "migrate",
         takes: "<file> [library...] [--dry-run]",
-        about: "takes up the records that it or a library declares now, and puts every payload into them",
+        about: "puts every payload into the records that the source or a library declares now",
         flags: &[("--dry-run", false)],
         words: (1, MANY),
-        does: write::declare,
+        does: write::migrate,
     },
     Verb {
         name: "merge",

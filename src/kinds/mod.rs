@@ -15,25 +15,25 @@ use std::collections::{BTreeMap, HashMap};
 /// Who a kind, a relation, a record or a field is: the source that declares it and its number there. A
 /// rename keeps it.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Debug)]
-pub struct Name {
+pub struct Identity {
     pub library: SourceId,
     pub number: u64,
 }
 
-impl Name {
-    pub const fn new(library: SourceId, number: u64) -> Name {
-        Name { library, number }
+impl Identity {
+    pub const fn new(library: SourceId, number: u64) -> Identity {
+        Identity { library, number }
     }
 
     /// The identity made from the word a kind is first called by, for a library with no node to number it by:
     /// FNV-1a over its UTF-8 with the top bit set, which no node's id has.
-    pub const fn made(library: SourceId, word: &str) -> Name {
+    pub const fn made(library: SourceId, word: &str) -> Identity {
         let (bytes, mut at, mut hash) = (word.as_bytes(), 0, 0xcbf2_9ce4_8422_2325u64);
         while at < bytes.len() {
             hash = (hash ^ bytes[at] as u64).wrapping_mul(0x0000_0100_0000_01B3);
             at += 1;
         }
-        Name { library, number: hash | 1 << 63 }
+        Identity { library, number: hash | 1 << 63 }
     }
 }
 
@@ -54,17 +54,15 @@ pub enum Of {
 
 /// What a kind says of its nodes to a reader without the kind's software.
 pub mod facts {
-    /// What is inside its nodes is bytes to keep, and that is declared.
-    pub const CLOSED: u16 = 4;
     /// The order of its nodes' children means something.
-    pub const ORDERED: u16 = 8;
-    /// Its nodes are about the node they lie in.
-    pub const ABOUT: u16 = 16;
+    pub const ORDERED: u16 = 1;
     /// Its nodes matter while the source is edited, and a build leaves them out.
-    pub const EDITING: u16 = 32;
+    pub const EDITOR_ONLY: u16 = 2;
     /// A node holds one of it at most.
-    pub const ONE: u16 = 64;
-    pub const ALL: u16 = CLOSED | ORDERED | ABOUT | EDITING | ONE;
+    pub const SINGLE: u16 = 4;
+    /// In the order a declared kind says them.
+    pub const EACH: [u16; 3] = [ORDERED, EDITOR_ONLY, SINGLE];
+    pub const ALL: u16 = ORDERED | EDITOR_ONLY | SINGLE;
 }
 
 /// How the bytes of a kind's payload, or of a relation's data, read.
@@ -80,9 +78,9 @@ pub enum Reads {
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct About {
-    pub name: Name,
+    pub identity: Identity,
     /// What it is called. Two kinds may be called the same.
-    pub label: String,
+    pub name: String,
     /// `facts`, which a relation has none of.
     pub facts: u16,
     pub reads: Reads,
@@ -98,8 +96,8 @@ pub struct Kinds {
     layouts: Vec<Hash>,
     /// The state each library was in when its kinds were declared here.
     pub pins: BTreeMap<SourceId, Hash>,
-    find_kind: HashMap<Name, u16>,
-    find_relation: HashMap<Name, u16>,
+    find_kind: HashMap<Identity, u16>,
+    find_relation: HashMap<Identity, u16>,
 }
 
 /// A source names 65,535 kinds at most, and as many relations.
@@ -126,21 +124,21 @@ impl Kinds {
         &self.shapes
     }
 
-    pub fn find(&self, name: Name) -> Option<Kind> {
-        self.find_kind.get(&name).map(|&at| Kind(at))
+    pub fn find(&self, identity: Identity) -> Option<Kind> {
+        self.find_kind.get(&identity).map(|&at| Kind(at))
     }
 
-    pub fn find_relation(&self, name: Name) -> Option<Relation> {
-        self.find_relation.get(&name).map(|&at| Relation(at))
+    pub fn find_relation(&self, identity: Identity) -> Option<Relation> {
+        self.find_relation.get(&identity).map(|&at| Relation(at))
     }
 
     /// The kind with this identity, added with nothing known of it when the source has not used it before.
-    pub fn use_kind(&mut self, name: Name, label: &str) -> Kind {
-        Kind(used(&mut self.kinds, &mut self.find_kind, name, label))
+    pub fn use_kind(&mut self, identity: Identity, name: &str) -> Kind {
+        Kind(used(&mut self.kinds, &mut self.find_kind, identity, name))
     }
 
-    pub fn use_relation(&mut self, name: Name, label: &str) -> Relation {
-        Relation(used(&mut self.relations, &mut self.find_relation, name, label))
+    pub fn use_relation(&mut self, identity: Identity, name: &str) -> Relation {
+        Relation(used(&mut self.relations, &mut self.find_relation, identity, name))
     }
 
     /// Adds a shape to the list, after the shapes it names but for itself, which a list of its own may hold. Answers its place.
@@ -174,12 +172,12 @@ impl Kinds {
         self.relations[relation.0 as usize].reads = reads;
     }
 
-    pub fn rename(&mut self, kind: Kind, label: &str) {
-        self.kinds[kind.0 as usize].label = label.to_string();
+    pub fn rename(&mut self, kind: Kind, name: &str) {
+        self.kinds[kind.0 as usize].name = name.to_string();
     }
 
-    pub fn rename_relation(&mut self, relation: Relation, label: &str) {
-        self.relations[relation.0 as usize].label = label.to_string();
+    pub fn rename_relation(&mut self, relation: Relation, name: &str) {
+        self.relations[relation.0 as usize].name = name.to_string();
     }
 
     /// What is said of either.
@@ -229,13 +227,13 @@ impl Kinds {
     }
 }
 
-fn used(list: &mut Vec<About>, find: &mut HashMap<Name, u16>, name: Name, label: &str) -> u16 {
-    if let Some(&at) = find.get(&name) {
+fn used(list: &mut Vec<About>, find: &mut HashMap<Identity, u16>, identity: Identity, name: &str) -> u16 {
+    if let Some(&at) = find.get(&identity) {
         return at;
     }
     assert!(list.len() < MOST, "a source names {MOST} kinds at most, and as many relations");
     let at = list.len() as u16;
-    list.push(About { name, label: label.to_string(), facts: 0, reads: Reads::Unknown });
-    find.insert(name, at);
+    list.push(About { identity, name: name.to_string(), facts: 0, reads: Reads::Unknown });
+    find.insert(identity, at);
     at
 }

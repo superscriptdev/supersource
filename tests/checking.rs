@@ -4,9 +4,9 @@ mod common;
 
 use common::{ByHand, Chance, FOLDER, LIBRARY, PLACE, TAG, edit, empty};
 use supersource::check::{What, check, wrong};
-use supersource::elsewhere::{There, dependencies, stand_for};
+use supersource::external::{There, dependencies, stand_for};
 use supersource::kinds::shape::{Case, Enum, Field, Number, Record, Says, Shape, Type};
-use supersource::kinds::{Kinds, Name, Reads, facts};
+use supersource::kinds::{Identity, Kinds, Reads, facts};
 use supersource::{Hash, Id, Payload, Relation, Source, SourceId, build, file, tree};
 
 fn record(size: u64, fields: Vec<Field>) -> Record {
@@ -24,16 +24,14 @@ fn said(shapes: &[Shape], bytes: &[u8]) -> String {
 #[test]
 fn bytes_that_are_not_as_their_record_says_are_told_of() {
     let number = |name: &str, number, at| Field::new(name, Type::Number(number), at);
-    let limited = Field {
-        says: Says { least: Some(vec![2, 0]), greatest: Some(vec![9, 0]), ..Says::default() },
-        ..number("size", Number::U16, 2)
-    };
+    let limited =
+        Field { says: Says { min: Some(vec![2, 0]), max: Some(vec![9, 0]), ..Says::default() }, ..number("size", Number::U16, 2) };
     let one = [Shape::Record(record(4, vec![number("on", Number::Bool, 0), limited]))];
     assert_eq!(said(&one, &[1, 0, 5, 0]), "");
     assert_eq!(said(&one, &[1, 0, 5]), "takes 4 bytes and has 3");
     assert!(said(&one, &[2, 0, 5, 0]).contains("neither true nor false"));
-    assert!(said(&one, &[1, 0, 1, 0]).contains("is 1, below the least, 2"));
-    assert!(said(&one, &[1, 0, 10, 0]).contains("is 10, above the greatest, 9"));
+    assert!(said(&one, &[1, 0, 1, 0]).contains("is 1, below the min, 2"));
+    assert!(said(&one, &[1, 0, 10, 0]).contains("is 10, above the max, 9"));
     assert!(said(&one, &[1, 7, 5, 0]).contains("where it has no field"));
 
     let cases = [("none", 0, None), ("far", 3, Some(0))];
@@ -45,17 +43,17 @@ fn bytes_that_are_not_as_their_record_says_are_told_of() {
     assert!(said(&far, &[0, 0, 0, 0, 9, 0, 0, 0]).contains("holds more than its case `none`"));
     assert!(said(&far, &[3, 0, 0, 0, 9, 9, 1, 0]).contains("holds more than its case `far`"));
 
-    let part = Record { partial: true, ..record(3, vec![number("a", Number::U8, 1), number("b", Number::U8, 2)]) };
-    let part = [Shape::Record(part)];
-    assert_eq!(said(&part, &[2, 0, 8]), "");
-    assert!(said(&part, &[2, 1, 8]).contains("`a`, which is unset"));
-    assert!(said(&part, &[6, 0, 8]).contains("where it has no field"));
+    let chunk = Record { partial: true, ..record(3, vec![number("a", Number::U8, 1), number("b", Number::U8, 2)]) };
+    let chunk = [Shape::Record(chunk)];
+    assert_eq!(said(&chunk, &[2, 0, 8]), "");
+    assert!(said(&chunk, &[2, 1, 8]).contains("`a`, which is unset"));
+    assert!(said(&chunk, &[6, 0, 8]).contains("where it has no field"));
 }
 
 #[test]
 fn a_body_is_read_to_its_end_also_when_it_is_large() {
     let text = [Shape::Record(record(0, vec![Field::body("words", Type::Text)]))];
-    // A letter of two bytes over every edge between pieces.
+    // A letter of two bytes over every edge between chunks.
     let mut long = "a".to_string() + &"é".repeat(1_500_000);
     assert_eq!(said(&text, long.as_bytes()), "");
     long.push('!');
@@ -86,16 +84,16 @@ fn a_body_is_read_to_its_end_also_when_it_is_large() {
 fn each_finding_names_the_node_it_is_about() {
     let mut source = empty(1);
     let root = source.root();
-    let none = source.kinds.use_kind(Name::new(LIBRARY, 77), "stranger");
+    let none = source.kinds.use_kind(Identity::new(LIBRARY, 77), "stranger");
     let titled = {
-        let title = Field { identity: Some(Name::new(LIBRARY, 5)), ..Field::new("title", Type::Text, 0) };
+        let title = Field { identity: Some(Identity::new(LIBRARY, 5)), ..Field::new("title", Type::Text, 0) };
         let title = Field { says: Says { required: true, ..Says::default() }, ..title };
         let shape = source.kinds.add_shape(Shape::Record(record(0, vec![title]))).unwrap();
-        let kind = source.kinds.use_kind(Name::new(LIBRARY, 4), "book");
+        let kind = source.kinds.use_kind(Identity::new(LIBRARY, 4), "book");
         source.kinds.describe(kind, 0, Reads::Shape(shape));
         kind
     };
-    let title = source.kinds.use_kind(Name::new(LIBRARY, 5), "title");
+    let title = source.kinds.use_kind(Identity::new(LIBRARY, 5), "title");
     source.kinds.describe(title, 0, source.kinds.kind(FOLDER).reads);
     let at = |x: f32| [x, 0.0, 0.0].map(f32::to_le_bytes).concat();
 
@@ -187,8 +185,8 @@ fn a_tree_has_one_hash_wherever_it_lies_and_another_once_it_changes() {
 fn a_build_leaves_out_what_only_editing_needs() {
     let mut source = empty(1);
     let root = source.root();
-    let draft = source.kinds.use_kind(Name::new(LIBRARY, 9), "draft");
-    source.kinds.describe(draft, facts::EDITING, source.kinds.kind(FOLDER).reads);
+    let draft = source.kinds.use_kind(Identity::new(LIBRARY, 9), "draft");
+    source.kinds.describe(draft, facts::EDITOR_ONLY, source.kinds.kind(FOLDER).reads);
     let kept = source.add_last(root, FOLDER, b"kept").unwrap();
     let layers = source.add_last(kept, draft, b"layers").unwrap();
     let inside = source.add_last(layers, FOLDER, b"inside").unwrap();

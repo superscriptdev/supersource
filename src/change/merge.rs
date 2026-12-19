@@ -221,15 +221,15 @@ impl<'a> Merge<'a> {
             }
             let (common, ours) = (&self.common.source.kinds, &self.ours.source.kinds);
             let was = match of {
-                Of::Kind(_) => common.find(about.name).map(Of::Kind),
-                Of::Relation(_) => common.find_relation(about.name).map(Of::Relation),
+                Of::Kind(_) => common.find(about.identity).map(Of::Kind),
+                Of::Relation(_) => common.find_relation(about.identity).map(Of::Relation),
             };
             if was.is_some_and(|was| !says_more(common, was, &theirs.kinds, about)) {
                 continue;
             }
             // Ours has it, since what is said of it here would otherwise be theirs. Its numbers are those of here.
             if was.is_none_or(|was| says_more(common, was, ours, ours.about(of))) {
-                let why = format!("both say something else of `{}`; ours stands", about.label);
+                let why = format!("both say something else of `{}`; ours stands", about.name);
                 self.decide(Id::NONE, What::Said(of), How::Conflict, why);
                 continue;
             }
@@ -248,7 +248,7 @@ impl<'a> Merge<'a> {
             for id in self.here.of_kind(kind).filter(|_| moved).collect::<Vec<_>>() {
                 let bytes = bytes_of(self.here.payload(id))?;
                 let Some(made) = self.here.kinds.convert(before, about.reads, &bytes) else {
-                    let why = format!("{id} holds something that their shape of `{}` has no place for; ours stands", about.label);
+                    let why = format!("{id} holds something that their shape of `{}` has no place for; ours stands", about.name);
                     self.decide(Id::NONE, What::Said(of), How::Impossible, why);
                     return Ok(());
                 };
@@ -265,7 +265,7 @@ impl<'a> Merge<'a> {
                 self.here.set_payload(id, &made)?;
             }
         }
-        self.here.say(of, &about.label, about.facts, about.reads);
+        self.here.say(of, &about.name, about.facts, about.reads);
         Ok(())
     }
 
@@ -366,7 +366,7 @@ impl<'a> Merge<'a> {
     fn one_of_each(&mut self, was: &[Id], mine: &[Id], yours: &[Id]) {
         for &one in yours {
             let kind = self.theirs.kind(one).unwrap();
-            if was.contains(&one) || self.here.kinds.kind(kind).facts & facts::ONE == 0 || self.is_settled(one) {
+            if was.contains(&one) || self.here.kinds.kind(kind).facts & facts::SINGLE == 0 || self.is_settled(one) {
                 continue;
             }
             let Some(&here) = mine.iter().find(|&&id| self.ours.kind(id) == Some(kind)) else { continue };
@@ -790,8 +790,8 @@ fn following(run: &[Id], before: &HashSet<Id>) -> HashMap<Id, Vec<Id>> {
 
 /// Whether two sources have the same nodes, and say the same of their kinds.
 fn same_state(one: &Source, two: &Source) -> bool {
-    let kinds: Vec<Option<Kind>> = one.kinds.kinds().iter().map(|about| two.kinds.find(about.name)).collect();
-    let relations: Vec<_> = one.kinds.relations().iter().map(|about| two.kinds.find_relation(about.name)).collect();
+    let kinds: Vec<Option<Kind>> = one.kinds.kinds().iter().map(|about| two.kinds.find(about.identity)).collect();
+    let relations: Vec<_> = one.kinds.relations().iter().map(|about| two.kinds.find_relation(about.identity)).collect();
     if (one.len(), one.root()) != (two.len(), two.root()) {
         return false;
     }

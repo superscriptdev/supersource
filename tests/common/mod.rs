@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use supersource::kinds::shape::{Case, Enum, Field, Number, Record, Shape, Type, size_of};
-use supersource::kinds::{Kinds, Name, Reads, facts};
+use supersource::kinds::{Identity, Kinds, Reads, facts};
 use supersource::records::lay_out;
 use supersource::{Id, Kind, Payload, Relation, Source, SourceId};
 
@@ -51,8 +51,8 @@ impl ByHand {
     /// The nodes of a source, with their kinds and relations by the numbers `empty` gives them.
     pub fn of(source: &Source) -> ByHand {
         let first = empty(1).kinds;
-        let kind = |kind: Kind| first.find(source.kinds.kind(kind).name).map_or(100 + kind.0, |kind| kind.0);
-        let relation = |one: Relation| first.find_relation(source.kinds.relation(one).name).map_or(100 + one.0, |one| one.0);
+        let kind = |kind: Kind| first.find(source.kinds.kind(kind).identity).map_or(100 + kind.0, |kind| kind.0);
+        let relation = |one: Relation| first.find_relation(source.kinds.relation(one).identity).map_or(100 + one.0, |one| one.0);
         let nodes: BTreeMap<Id, Node> = source
             .walk(source.root())
             .map(|id| {
@@ -132,15 +132,15 @@ pub fn empty(id: u8) -> Source {
     let none = kinds.add_shape(Shape::Record(Record { align: 1, ..Record::default() })).unwrap();
     for (word, says, reads) in [
         ("folder", facts::ORDERED, Reads::Shape(text)),
-        ("place", facts::ABOUT | facts::ONE, Reads::Shape(place)),
+        ("place", facts::SINGLE, Reads::Shape(place)),
         ("bytes", 0, Reads::Unknown),
-        ("tag", facts::ABOUT, Reads::Shape(none)),
+        ("tag", 0, Reads::Shape(none)),
     ] {
-        let kind = kinds.use_kind(Name::made(LIBRARY, word), word);
+        let kind = kinds.use_kind(Identity::made(LIBRARY, word), word);
         kinds.describe(kind, says, reads);
     }
     for word in ["about", "uses"] {
-        let relation = kinds.use_relation(Name::made(LIBRARY, word), word);
+        let relation = kinds.use_relation(Identity::made(LIBRARY, word), word);
         kinds.describe_relation(relation, if word == "about" { Reads::Unknown } else { Reads::Shape(none) });
     }
     source.add_root(FOLDER, b"root").unwrap();
@@ -284,7 +284,7 @@ pub fn shapes(chance: &mut Chance) -> Kinds {
             _ => Type::List(Box::new(Type::Number(chance.one(&Number::ALL)))),
         };
         let mut record =
-            Record { name: name(at), together: chance.up_to(4) == 0, partial: chance.up_to(4) == 0, ..Record::default() };
+            Record { name: name(at), atomic: chance.up_to(4) == 0, partial: chance.up_to(4) == 0, ..Record::default() };
         for one in 0..chance.up_to(7) {
             let mut field = Field::new(&name(one), holds(chance), 0);
             let size = size_of(&field.holds, kinds.shapes());
@@ -299,13 +299,13 @@ pub fn shapes(chance: &mut Chance) -> Kinds {
             let says = &mut field.says;
             says.normalised = chance.up_to(9) == 0;
             says.required = chance.up_to(9) == 0;
-            says.retired = chance.up_to(9) == 0;
+            says.deprecated = chance.up_to(9) == 0;
             says.unit = (chance.up_to(5) == 0).then(|| "metres".into());
             says.note = (chance.up_to(5) == 0).then(|| "How far it reaches.".into());
-            says.elsewhere = (chance.up_to(5) == 0).then(|| chance.up_to(1 << 40));
+            says.number = (chance.up_to(5) == 0).then(|| chance.up_to(1 << 40));
             if let Some(size) = size {
-                says.usual = (chance.up_to(5) == 0).then(|| chance.bytes((size * field.count) as usize));
-                says.least = (chance.up_to(5) == 0).then(|| chance.bytes(size as usize));
+                says.default = (chance.up_to(5) == 0).then(|| chance.bytes((size * field.count) as usize));
+                says.min = (chance.up_to(5) == 0).then(|| chance.bytes(size as usize));
             }
             if one > 1 && field.body && item.is_some() {
                 says.sides = vec![1, 0];
@@ -340,9 +340,9 @@ pub fn shapes(chance: &mut Chance) -> Kinds {
         (enum_.size, enum_.align, enum_.room) = (16, 8, 8);
     }
     let enum_ = kinds.add_shape(Shape::Enum(enum_)).unwrap();
-    let kind = kinds.use_kind(Name::new(SourceId([5; 16]), 1), "side");
-    kinds.describe(kind, facts::ONE, Reads::Shape(enum_));
-    let relation = kinds.use_relation(Name::new(SourceId([5; 16]), 2), "to");
+    let kind = kinds.use_kind(Identity::new(SourceId([5; 16]), 1), "side");
+    kinds.describe(kind, facts::SINGLE, Reads::Shape(enum_));
+    let relation = kinds.use_relation(Identity::new(SourceId([5; 16]), 2), "to");
     kinds.describe_relation(relation, Reads::Shape(0));
     kinds
 }

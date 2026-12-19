@@ -5,7 +5,7 @@ use super::{Call, Done, Stop, count, no, node as named, say};
 use crate::change::{self, Change, Made};
 use crate::check::{What, check_some};
 use crate::file::{self, Described, File, How};
-use crate::kinds::{Name, facts};
+use crate::kinds::{Identity, facts};
 use crate::source::{Incoming, Source};
 use crate::text::{Cursor, put as put_text, read};
 use crate::{Id, Kinds, SourceId, own, records};
@@ -14,12 +14,12 @@ use std::path::Path;
 
 /// How a file lies on the disk now, so a save goes on as the ones before it.
 fn as_it_is(file: &File) -> How {
-    let is_packed = file.parts().iter().any(|part| part.place.stored > 0);
+    let is_packed = file.chunks().iter().any(|chunk| chunk.place.stored > 0);
     How { described: file.described(), compression: if is_packed { 6 } else { 0 } }
 }
 
-fn level(call: &Call, usual: u8) -> Result<u8, Stop> {
-    let Some(level) = call.value("--level") else { return Ok(usual) };
+fn level(call: &Call, default: u8) -> Result<u8, Stop> {
+    let Some(level) = call.value("--level") else { return Ok(default) };
     level.parse().ok().filter(|level| *level <= 9).ok_or_else(|| Stop::Use("a level is a number from 0 to 9".into()))
 }
 
@@ -39,7 +39,8 @@ fn kinds_of(paths: &[String]) -> Result<Vec<Kinds>, Stop> {
 
 /// What a source declares for itself, where it declares anything.
 fn own_kinds(source: &Source) -> Result<Option<Kinds>, Stop> {
-    let declares = [own::KIND, own::RELATION].iter().any(|&number| source.kinds.find(Name::new(own::LIBRARY, number)).is_some());
+    let declares =
+        [own::KIND, own::RELATION].iter().any(|&number| source.kinds.find(Identity::new(own::LIBRARY, number)).is_some());
     if declares { declared(source).map(|declared| Some(declared.kinds)) } else { Ok(None) }
 }
 
@@ -53,19 +54,19 @@ pub fn new(call: &mut Call) -> Done {
         None => SourceId::made(),
     };
     let mut source = Source::new(id);
-    let label = call.value("--root").unwrap_or("source");
+    let name = call.value("--root").unwrap_or("source");
     let found = kinds_of(&call.values("--kinds"))?.into_iter().find_map(|kinds| {
-        let about = kinds.kinds().iter().find(|about| about.label == label)?.clone();
+        let about = kinds.kinds().iter().find(|about| about.name == name)?.clone();
         Some(source.kinds.adopt_kind(&kinds, &about))
     });
     // A source needs no library to begin: its root is then a kind of its own, which holds text.
     let kind = match found {
         Some(kind) => kind,
-        None if call.has("--kinds") => return no(format!("none of those sources has a kind `{label}`")),
+        None if call.has("--kinds") => return no(format!("none of those sources has a kind `{name}`")),
         None => {
-            let kind = source.kinds.use_kind(Name::made(id, label), label);
+            let kind = source.kinds.use_kind(Identity::made(id, name), name);
             let text = own::kinds();
-            let reads = text.kinds().iter().find(|about| about.name.number == own::NOTE).unwrap().reads;
+            let reads = text.kinds().iter().find(|about| about.identity.number == own::NOTE).unwrap().reads;
             let reads = source.kinds.adopt_reads(&text, reads);
             source.kinds.describe(kind, 0, reads);
             kind
@@ -82,7 +83,7 @@ pub fn new(call: &mut Call) -> Done {
             } else {
                 Err((None, String::new()))
             };
-            given.map_err(|_| Stop::No(format!("`{label}` holds more than text, so write it with `put`")))?.bytes
+            given.map_err(|_| Stop::No(format!("`{name}` holds more than text, so write it with `put`")))?.bytes
         }
     };
     let root = source.add_root(kind, &payload)?;
@@ -102,7 +103,7 @@ pub fn put(call: &mut Call) -> Done {
     };
     let (mut file, mut source) = File::open(path)?;
     let mut more = kinds_of(&call.values("--kinds"))?;
-    if source.kinds.find(Name::new(own::LIBRARY, own::KIND)).is_some() {
+    if source.kinds.find(Identity::new(own::LIBRARY, own::KIND)).is_some() {
         source.read_all();
         more.splice(0..0, own_kinds(&source)?);
     }
@@ -162,7 +163,7 @@ fn finish(call: &mut Call, file: &mut File, source: &mut Source, made: &Made) ->
     Ok(())
 }
 
-pub fn declare(call: &mut Call) -> Done {
+pub fn migrate(call: &mut Call) -> Done {
     let (mut file, mut source) = File::open(call.words[0])?;
     source.read_all().into_iter().next().map_or(Ok(()), |(_, lost)| Err(lost))?;
     let mut all: Vec<records::Declared> = Vec::new();
@@ -174,7 +175,7 @@ pub fn declare(call: &mut Call) -> Done {
     }
     let mut made = Made::default();
     for declared in &all {
-        let more = records::take_up(&mut source, declared).map_err(|faults| {
+        let more = records::migrate(&mut source, declared).map_err(|faults| {
             let each: Vec<String> = faults.iter().map(|fault| format!("{}: {}", fault.node, fault.why)).collect();
             Stop::No(format!("{}\nNothing is written", each.join("\n")))
         })?;
@@ -224,7 +225,7 @@ pub fn build(call: &mut Call) -> Done {
     let made = crate::build::build(&source, file.state(), &locator, &mut |_, _| Ok(()))?;
     let how = How { described: Described::Sealed, compression: level(call, 6)? };
     file::create(out, &made, how)?;
-    let editing = source.kinds.kinds().iter().filter(|about| about.facts & facts::EDITING != 0).count();
+    let editing = source.kinds.kinds().iter().filter(|about| about.facts & facts::EDITOR_ONLY != 0).count();
     call.say(format!("{} of {}, without those of {}", count(made.len(), "node"), source.len(), count(editing, "kind")));
     call.say(format!("{} bytes of {}", std::fs::metadata(out)?.len(), std::fs::metadata(path)?.len()));
     Ok(())

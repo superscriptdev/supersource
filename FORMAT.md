@@ -8,7 +8,7 @@ Reading a source takes SHA-256 (FIPS 180-4) and Deflate (RFC 1951), and nothing 
 
 ## The shape of it
 
-**A file is blocks and an index of them.** A block is a run of bytes with a hash. Some blocks hold nodes, some hold a piece of
+**A file is blocks and an index of them.** A block is a run of bytes with a hash. Some blocks hold nodes, some hold a chunk of
 one large payload, one holds what the kinds are, and the index says where each lies.
 
 ```text
@@ -23,7 +23,7 @@ Four rules make the rest follow.
 - **A block of nodes stands alone.** It says which kinds it uses by their identity, so it reads the same in any file, on the
   wire and in a store.
 - **A block is named by the hash of its bytes before compression.** One block compressed and uncompressed is one block, and two
-  parts with the same bytes are stored once.
+  chunks with the same bytes are stored once.
 - **Where a source is cut into blocks follows from its nodes alone.** Two programs that save one state write the same blocks.
 - **Bytes in a file are never changed,** except the two slots of the header. A save adds blocks and then moves the header to the
   new head, so a save that is cut short leaves the file as it was.
@@ -128,7 +128,7 @@ list is no part of the source's state.
 ## Cutting a source into blocks
 
 Every node has a **weight**: 16, and 8 for each reference, and the bytes of its references' data, and the bytes of its payload. A
-[large payload](#large-payloads) counts 32 for each of its pieces.
+[large payload](#large-payloads) counts 32 for each of its chunks.
 
 A node that has children is **open** when it and everything under it weigh more than 65,536 together. An open node lies in a block
 apart from its children. Any other node lies in one block with all that is under it.
@@ -187,53 +187,53 @@ payloads                          kind by kind as the list has them, and node by
 
 ### Large payloads
 
-A payload of more than 65,536 bytes is large. It is cut into pieces of 1,048,576 bytes, the last one shorter, and each piece is a
-block of nothing but those bytes. In the payload's place the node's block has the hash of each piece, 32 bytes each, in order. The
+A payload of more than 65,536 bytes is large. It is cut into chunks of 1,048,576 bytes, the last one shorter, and each is a
+block of nothing but those bytes. In the payload's place the node's block has the hash of each chunk, 32 bytes each, in order. The
 length that the block writes is the payload's own, so a payload of 1,500,000 bytes has that length and 64 bytes of hashes.
 
-The pieces of one payload that the index lists for the first time lie one after another in a file that is written whole and not
+The chunks of one payload that the index lists for the first time lie one after another in a file that is written whole and not
 compressed, so a program can map such a payload and read it as one run.
 
 ## The index
 
-The index lists every block of nodes, which is a **part** of the source, in the order of the source: a parent's before those of its
-children, and the children of an open node straight after the part it lies in, each followed by what is under its own open nodes.
+The index lists every block of nodes, which is a **chunk** of the source, in the order of the source: a parent's before those of its
+children, and the children of an open node straight after the chunk it lies in, each followed by what is under its own open nodes.
 
-The index is cut into **pages**. A page ends before a part when the parts in it take at least 32,768 bytes, or at least 8,192 bytes
-with a part whose first top has an id that ends a group by the second rule [above](#cutting-a-source-into-blocks).
+The index is cut into **pages**. A page ends before a chunk when the chunks in it take at least 32,768 bytes, or at least 8,192 bytes
+with a chunk whose first top has an id that ends a group by the second rule [above](#cutting-a-source-into-blocks).
 
 ```text
 u8 2
-list of parts, each:
+list of chunks, each:
     place
     svar parent
-    list of tops:             svar id less the id of the top before it (0 before the first) · uvar kind · uvar weight · u8 labelled · text
+    list of tops:             svar id less the id of the top before it (0 before the first) · uvar kind · uvar weight · u8 named · text
     uvar nodes
     list of kinds in it:      uvar, each less the one before it, rising
     list of relations in it:  uvar, the same way
     list of runs of ids:      uvar, the run's start less the end of the run before it · uvar length
-    list of pieces:           place, of each piece of the large payloads in it, in the order of its nodes and each once
+    list of payload chunks:   place, of each chunk of the large payloads in it, in the order of its nodes and each once
 ```
 
 - **A kind and a relation here are places in the [kinds](#the-kinds)** of this file.
 - **A top's weight** is what it counts in its group by [the cut](#cutting-a-source-into-blocks), so a program can cut the source again
-  without reading the parts that did not change.
-- **A top's label** is there when its kind holds text and nothing else, and the text is at most 256 bytes: 1 and then the text.
-  Otherwise `labelled` is 0 and no text follows.
+  without reading the chunks that did not change.
+- **A top's name** is there when its kind holds text and nothing else, and the text is at most 256 bytes: 1 and then the text.
+  Otherwise `named` is 0 and no text follows.
 - **A run of ids** goes from an id in the block to a later one with no id of another block between them. So the block that holds
   a node is found from its id without reading any block, and an id in no run belongs to no node.
 
-A reader that has the pages knows every part of the source by its id, its kind and its label, knows what lies in what down to the
+A reader that has the pages knows every chunk of the source by the id, the kind and the name of its tops, knows what lies in what down to the
 open nodes' children, and can say of any reference whether its target is read, waits in the file, lies in a block this copy lacks, or is gone.
 
 ### A copy that holds some of it
 
-A file may lack the block of any part and any piece, with a place whose offset is 0, and still have the whole index. It says which
-state it is of, what is in every part and which hashes to ask another copy for. A block that arrives is added at the end of the file,
+A file may lack any chunk, of nodes and of payloads, with a place whose offset is 0, and still have the whole index. It says which
+state it is of, what is in every chunk and which hashes to ask another copy for. A block that arrives is added at the end of the file,
 with pages that say where it lies.
 
-A save to such a copy keeps the places of the parts that did not change, held or not, so a source is changed and saved without the
-parts nobody read.
+A save to such a copy keeps the places of the chunks that did not change, held or not, so a source is changed and saved without the
+chunks nobody read.
 
 ## The kinds
 
@@ -243,8 +243,8 @@ One block says what the kinds and relations are called and how their bytes read.
 u8 4
 list of libraries:   id · u8 pinned · hash, when it is pinned
 list of shapes
-list of kinds:       uvar library · u64 number · text label · u16 facts · u8 has · …
-list of relations:   uvar library · u64 number · text label · u8 has · …
+list of kinds:       uvar library · u64 number · text name · u16 facts · u8 has · …
+list of relations:   uvar library · u64 number · text name · u8 has · …
 ```
 
 The list holds the kinds that a node of this source has and the relations that a reference has, and no other.
@@ -263,11 +263,9 @@ A kind whose shape nobody knows has 0 at every level.
 
 | A kind's facts | |
 |---|---|
-| 4 | what is inside its nodes is bytes to keep, and that is declared |
-| 8 | the order of its nodes' children means something |
-| 16 | its nodes are about the node they lie in |
-| 32 | its nodes matter while the source is edited, and a build leaves them out |
-| 64 | a node holds one of it at most |
+| 1 | the order of its nodes' children means something |
+| 2 | its nodes matter while the source is edited, and a build leaves them out |
+| 4 | a node holds one of it at most |
 
 The other bits are zero.
 
@@ -314,9 +312,9 @@ What a field `says` beyond that is a set of bits, and what each brings follows i
 |---|---|---|
 | 1 | it is the body | |
 | 2 | its number stands for 0 to 1, or -1 to 1 when it has a sign | |
-| 4 | its usual value | the bytes of one, as many times as its `count` |
-| 8 | its least value | the bytes of one |
-| 16 | its greatest value | the bytes of one |
+| 4 | its default | the bytes of one, as many times as its `count` |
+| 8 | its min | the bytes of one |
+| 16 | its max | the bytes of one |
 | 32 | its sides, for a list that is a grid read row by row | a list of fields of this record, each a `uvar` |
 | 64 | it has to be there | |
 | 128 | it is no longer used | |
@@ -360,19 +358,19 @@ them as it does any other. With them a source declares the records of its own ki
 
 | Number | Kind | Its payload |
 |---|---|---|
-| 1 | `record` | `size` u64 at 0 · `align` u8 at 8 · `together` bool at 9 · `partial` bool at 10 · 5 zeros · its name |
+| 1 | `record` | `size` u64 at 0 · `align` u8 at 8 · `atomic` bool at 9 · `partial` bool at 10 · 5 zeros · its name |
 | 2 | `enum` | `size` u64 at 0 · `room` u64 at 8 · `align` u8 at 16 · `tag` u8 at 17 · 6 zeros · its name |
-| 3 | `field` | `offset` i64 at 0 · `count` u64 at 8 · `raw` u64 at 16 · `elsewhere` i64 at 24 · `holds` u8 at 32 · `lists` u8 at 33 · `body` bool at 34 · `normalised` bool at 35 · `required` bool at 36 · `retired` bool at 37 · `apart` bool at 38 · a zero · its name |
+| 3 | `field` | `offset` i64 at 0 · `count` u64 at 8 · `raw` u64 at 16 · `number` i64 at 24 · `holds` u8 at 32 · `lists` u8 at 33 · `body` bool at 34 · `normalised` bool at 35 · `required` bool at 36 · `deprecated` bool at 37 · `apart` bool at 38 · a zero · its name |
 | 4 | `case` | `value` i64 at 0 · its name |
-| 5 | `kind` | `closed`, `ordered`, `about`, `editing` and `one`, a bool each from 0 on · what it is called |
+| 5 | `kind` | `ordered`, `editor_only` and `single`, a bool each from 0 on · what it is called |
 | 6 | `relation` | what it is called |
 | 7 | `note` | text about the node it lies in |
 | 8 | `unit` | the unit of the field it lies in, as text |
-| 9, 10, 11 | `usual`, `least`, `greatest` | a value of the field it lies in |
+| 9, 10, 11 | `default`, `min`, `max` | a value of the field it lies in |
 | 12 | `dependency` | `source` 16 bytes at 0 · `state` 32 bytes at 16 · where to look for it |
-| 13 | `elsewhere` | `node` u64 at 0 |
+| 13 | `external` | `node` u64 at 0 |
 
-A field has a `usual` value of -1 for `offset` and `elsewhere` and of 1 for `count`. Every other number and truth of the kinds 1, 2, 3 and
+A field has a `default` of -1 for `offset` and `number` and of 1 for `count`. Every other number and truth of the kinds 1, 2, 3 and
 5 is usually 0.
 
 | Number | Relation | From | To |
@@ -380,7 +378,7 @@ A field has a `usual` value of -1 for `offset` and `elsewhere` and of 1 for `cou
 | 1 | `holds` | a field, a kind or a relation | the record or the enum it holds |
 | | | a record | one whose fields it begins with |
 | 2 | `side` | a field that is a grid | a field with the length of a side, the rows first |
-| 3 | `of` | an `elsewhere` node | the dependency its node is in |
+| 3 | `of` | an `external` node | the dependency its node is in |
 | 4 | `built from` | the root of a build | a dependency on the state it was made from |
 
 ### A record declared as nodes
@@ -393,7 +391,7 @@ A field that is a node of its own is a kind of that identity too, called what th
 is a list with a node for each item.
 
 A field's `holds` is the number of its type, where 17 is the record or the enum its reference `holds` names. `lists` is how many
-lists it is in, `raw` how many bytes a type of 16 has, and `elsewhere` its number in another system, or -1.
+lists it is in, `raw` how many bytes a type of 16 has, and `number` its number in another system, or -1.
 
 A kind or a relation without the reference `holds` has no bytes. Where that reference is unbound, nothing is said of them.
 
@@ -414,7 +412,7 @@ A `dependency` says once which source it is, the state it is pinned to or 32 zer
 whether what is found there is it. One whose id is zeros is a file of another program, and its `state` is the hash of the file's
 bytes.
 
-An `elsewhere` node stands for the node of that number there. A reference to a node of another source is one to the node that stands
+An `external` node stands for the node of that number there. A reference to a node of another source is one to the node that stands
 for it here. Moving to another state changes one dependency.
 
 ### A build
@@ -439,7 +437,7 @@ The kinds are in the order of their library's 16 bytes, compared from the first,
 that no node has any more is not among them.
 
 It follows from the index and the kinds alone, so a copy that holds some of a source's blocks still says which state it is of.
-Compression, how much a file says about its kinds, labels, notes and dead blocks leave it as it is.
+Compression, how much a file says about its kinds, names, notes and dead blocks leave it as it is.
 
 ## What a tree's hash is
 
@@ -449,7 +447,7 @@ and those in their order:
 
 ```text
 id library · u64 number                  of its kind
-uvar length · the payload                with the hash of each piece in place of a large one's bytes
+uvar length · the payload                with the hash of each chunk in place of a large one's bytes
 uvar references, each:
     id library · u64 number              of its relation
     u8 0                                 it is unbound
@@ -501,16 +499,16 @@ A program that makes a step stops at a change it can't make, such as one about a
 **The step's kinds** are read with their own list of shapes. A kind that the source lacks is taken over from there with its shape. One that
 it has stays as the source has it, until a change 11 says otherwise.
 
-A kind that the reader of a step may not know is described in the step. In [a file of changes](#a-file-of-changes) the reader knows the
+A kind that the reader of a step may not know is described in the step. In [a journal](#a-journal) the reader knows the
 kinds and relations that the nodes and references of the state it stands on have, and those of the steps before.
 
-## A file of changes
+## A journal
 
 Steps that stand on one state of a source lie in a file of their own. It holds the work since a save, work that was done apart from the
 others, or a proposal.
 
 ```text
-header   8F 53 53 43 48 0D 0A 1A · u16 1 · u16 0 · u32 0
+header   8F 53 53 4A 4C 0D 0A 1A · u16 1 · u16 0 · u32 0
 frames   the first is what the steps stand on, and each after it is a step
 frame    u64 length · the first 8 bytes of the SHA-256 of the bytes · the bytes
 ```
@@ -553,11 +551,11 @@ A reader bounds what it takes by the bytes there are.
 | `sealed` | the same source, compressed, with the hashes of its layouts in place of the shapes |
 | `records` | Supersource's own kinds, and records with an enum, a run of numbers, a grid, unset fields and fields that are nodes |
 | `many` | more nodes than one block takes, with an open node |
-| `large` | payloads in pieces, one of them twice |
+| `large` | payloads in chunks, one of them twice |
 | `saved` | two saves after the first, and a file of another program |
 | `torn` | the same with a damaged newest head, so it reads as the save before |
-| `some` | a copy of `many` that lacks every second part |
-| `part` | `many` with one damaged block of nodes, so the others are read |
+| `some` | a copy of `many` that lacks every second chunk |
+| `chunk` | `many` with one damaged chunk of nodes, so the others are read |
 | `version-2`, `other-magic`, `damaged`, `cut` | files that a reader refuses. The last byte of `damaged` is in its only head |
 
 ### What a test file reads as
@@ -568,9 +566,9 @@ A text has the single line `refused`, or `state ` with the hash of the state and
 n4 in n0 is 5a5a…5a/12623238218068545508/bytes 00ff10 n7 n9 [5a5a…5a/13795673743684659838/about n2 0700]
 ```
 
-That is its id, `in` and the node it lies in or `none`, `is` and its kind as the library, the number and the label, its payload as
+That is its id, `in` and the node it lies in or `none`, `is` and its kind as the library, the number and the name, its payload as
 hexadecimal digits, the ids of its children in their order, and its references. A payload of more than 64 bytes is written as its
 length, `bytes` and its SHA-256. An empty one leaves its place empty, so two spaces follow the kind where a child comes after it. A
 reference has its relation, its target or `none`, and its data, each with a space between them.
 
-`work.ssch` is a file of changes that stands on `small`. `work.txt` has the state before its first step and after each.
+`work.ssj` is a journal that stands on `small`. `work.txt` has the state before its first step and after each.

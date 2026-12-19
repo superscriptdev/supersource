@@ -162,8 +162,8 @@ mod tests {
 
     #[test]
     fn a_record_goes_field_by_field_and_one_that_changes_as_one_goes_whole() {
-        let point = |together| Record {
-            together,
+        let point = |atomic| Record {
+            atomic,
             size: 4,
             align: 2,
             fields: vec![number("x", Number::I16, 0), number("y", Number::I16, 2)],
