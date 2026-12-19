@@ -2,6 +2,7 @@
 
 mod adopt;
 mod convert;
+mod number;
 pub mod shape;
 pub mod units;
 

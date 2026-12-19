@@ -44,7 +44,7 @@ impl Kinds {
         About { reads: self.adopt_reads(from, about.reads), ..about.clone() }
     }
 
-    fn adopt_reads(&mut self, from: &Kinds, reads: Reads) -> Reads {
+    pub(crate) fn adopt_reads(&mut self, from: &Kinds, reads: Reads) -> Reads {
         let Reads::Shape(top) = reads else { return reads };
         // Each shape it reaches is the same as one here, or is added after them all. One that names itself through a list names
         // the place it gets.

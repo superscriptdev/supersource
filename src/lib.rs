@@ -7,12 +7,18 @@
 //! In memory a source is tables (`source`), one for the nodes and one for the values of each kind. On disk
 //! it is blocks and an index of them (`file`), as `FORMAT.md` says byte by byte.
 
+pub mod build;
 pub mod bytes;
 pub mod change;
+pub mod check;
+pub mod elsewhere;
 pub mod file;
 pub mod kinds;
 pub mod list;
+pub mod own;
+pub mod records;
 pub mod source;
+pub mod tree;
 
 #[cfg(test)]
 pub(crate) mod chance;

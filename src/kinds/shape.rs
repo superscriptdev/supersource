@@ -188,6 +188,14 @@ impl Shape {
         }
     }
 
+    /// Which record or choice it is, when it was declared as a node.
+    pub fn identity(&self) -> Option<Name> {
+        match self {
+            Shape::Record(record) => record.identity,
+            Shape::Choice(choice) => choice.identity,
+        }
+    }
+
     /// Each place in the list of shapes that this one names.
     pub(super) fn each_shape(&mut self, what: &mut dyn FnMut(&mut u32)) {
         match self {
@@ -258,7 +266,7 @@ pub fn size_of(holds: &Type, shapes: &[Shape]) -> Option<u64> {
 
 /// Whether a shape at a place in the list holds together: its fields lie inside it, what lies in place names a
 /// shape before it, and a list names one of `known`.
-pub(super) fn check(shape: &Shape, at: usize, shapes: &[Shape], known: usize) -> Result<(), ShapeError> {
+pub(crate) fn check(shape: &Shape, at: usize, shapes: &[Shape], known: usize) -> Result<(), ShapeError> {
     let flat = |holds: &Type, whose: &str| match holds {
         Type::Shape(s) if *s as usize >= at => no(format!("{whose} lies in place and names shape {s}, which comes later")),
         _ => Ok(()),

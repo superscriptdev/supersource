@@ -335,6 +335,70 @@ choice   u8 2 · u8 tag · uvar size · uvar room · list of cases:  text name �
 type     as above, with the hash of the shape's layout after 17 in place of its number
 ```
 
+**Bytes of a record that no field covers are zero,** and so are those that a choice's case leaves free. Two records that say the same
+are then the same bytes. An empty payload of a kind whose record has fields is a node nobody has given a value yet.
+
+## Supersource's own kinds
+
+Supersource declares some kinds itself, in the library whose id is the 16 letters `Supersource kind`. A source that uses them lists
+them as it does any other. With them a source declares the records of its own kinds as nodes, and names nodes of other sources.
+
+| Number | Kind | Its payload |
+|---|---|---|
+| 1 | `record` | `size` u64 at 0 · `align` u8 at 8 · `together` bool at 9 · `partial` bool at 10 · 5 zeros · its name |
+| 2 | `choice` | `size` u64 at 0 · `room` u64 at 8 · `align` u8 at 16 · `tag` u8 at 17 · 6 zeros · its name |
+| 3 | `field` | `offset` i64 at 0 · `count` u64 at 8 · `raw` u64 at 16 · `elsewhere` i64 at 24 · `holds` u8 at 32 · `lists` u8 at 33 · `body` bool at 34 · `normalised` bool at 35 · `required` bool at 36 · `retired` bool at 37 · 2 zeros · its name |
+| 4 | `case` | `value` i64 at 0 · its name |
+| 5 | `kind` | `closed`, `ordered`, `about`, `editing` and `one`, a bool each from 0 on · what it is called |
+| 6 | `relation` | what it is called |
+| 7 | `note` | text about the node it lies in |
+| 8 | `unit` | the unit of the field it lies in, as text |
+| 9, 10, 11 | `usual`, `least`, `greatest` | a value of the field it lies in |
+| 12 | `dependency` | `source` 16 bytes at 0 · `state` 32 bytes at 16 · where to look for it |
+| 13 | `elsewhere` | `node` u64 at 0 |
+
+| Number | Relation | From | To |
+|---|---|---|---|
+| 1 | `holds` | a field, a kind or a relation | the record or the choice it holds |
+| | | a record | one whose fields it begins with |
+| 2 | `side` | a field that is a grid | a field with the length of a side, the rows first |
+| 3 | `of` | an `elsewhere` node | the dependency its node is in |
+| 4 | `built from` | the root of a build | a dependency on the state it was made from |
+
+### A record declared as nodes
+
+The fields of a record are its children in their order, the cases of a choice are its children, and the fields a case holds are the
+case's. The identity of a kind, a relation, a record, a choice, a case and a field is the id of the source that declares it with the
+number of its node, so a rename or a move leaves it the one it is.
+
+A field's `holds` is the number of its type, where 17 is the record or the choice its reference `holds` names. `lists` is how many
+lists it is in, `raw` how many bytes a type of 16 has, and `elsewhere` its number in another system, or -1.
+
+**Where nothing is given, this rule says it:**
+
+- A field with an `offset` of -1 lies at the next multiple of what its type aligns to, after the field before it. The first one lies
+  after the bits of a record whose fields may be unset. A number aligns to its size, a record and a choice to their `align`, and
+  anything else to 1.
+- A record with an `align` of 0 aligns to the most that a field in its bytes does, its body's items included, and one with a `size` of
+  0 ends at the next multiple of that after its last field.
+- A choice with a `tag` of 0 has the first of `u8`, `i8`, `u16`, `i16`, `u32`, `i32` and `i64` that has every value. With a `size` of 0,
+  its cases' fields start at the next multiple of the most it aligns to after the tag, and it ends at one after the largest of them.
+
+### A node of another source
+
+A `dependency` says once which source it is, the state it is pinned to or 32 zeros, and where to look for it. The id and the state say
+whether what is found there is it. One whose id is zeros is a file of another program, and its `state` is the hash of the file's
+bytes.
+
+An `elsewhere` node stands for the node of that number there. A reference to a node of another source is one to the node that stands
+for it here. Moving to another state changes one dependency.
+
+### A build
+
+A build is a source made from an edited one for those who read it, play it or run it. It leaves out every node whose kind has the fact
+32, with what is in it and the references to it. Every other node keeps its id. The build's own id is the first 16 bytes of the SHA-256
+of `supersource build 1` and the id of the source it is made from, so one state makes one build.
+
 ## What a state's hash is
 
 A state's hash names one exact version of a source, however it lies in a file. It is the SHA-256 of:
@@ -349,6 +413,24 @@ for each relation a reference has, the same way
 
 It follows from the index and the kinds alone, so a copy that holds some of a source's blocks still says which state it is of.
 Compression, how much a file says about its kinds, labels, notes and dead blocks leave it as it is.
+
+## What a tree's hash is
+
+A tree is a node with everything in it. Its hash is the same in two states exactly when it reads the same in both, wherever it lies
+and whatever ids its nodes have. It is the SHA-256 of `supersource tree 1` and then each node of the tree, a parent before its children
+and those in their order:
+
+```text
+id library · u64 number                  of its kind
+uvar length · the payload                with the hash of each piece in place of a large one's bytes
+uvar references, each:
+    id library · u64 number              of its relation
+    u8 0                                 it is unbound
+    u8 1 · uvar place                    its target is the node at that place in the tree, from 0 on
+    u8 2 · uvar id                       its target lies outside the tree
+    uvar length · data
+uvar children
+```
 
 ## A step
 

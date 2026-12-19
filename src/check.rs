@@ -1,0 +1,304 @@
+//! Whether a source holds what its kinds say it does. A file and an edit refuse none of this, since a source that is being worked on
+//! may be short of a lot. Each finding names the node it is about, and what to make of it is the caller's.
+
+use crate::kinds::shape::{Field, Number, Record, Shape, Type, size_of};
+use crate::kinds::{Kinds, Name, Reads, facts};
+use crate::source::{Held, Lost, PIECE};
+use crate::{Id, Payload, Source, elsewhere, own};
+use std::borrow::Cow;
+use std::cmp::Ordering;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum What {
+    /// A reference to a node that is gone.
+    Dangling,
+    /// A reference that has no target yet.
+    Unbound,
+    /// Nobody says how the payload reads.
+    Unknown,
+    /// The payload is not what its kind says.
+    Payload,
+    /// What a reference carries is not what its relation says.
+    Data,
+    /// A node has two of something it may have one of.
+    Twice,
+    /// Something is not there that has to be.
+    Missing,
+    /// The bytes lie in a file that can't be read.
+    Lost,
+}
+
+impl What {
+    pub const ALL: [What; 8] =
+        [What::Dangling, What::Unbound, What::Unknown, What::Payload, What::Data, What::Twice, What::Missing, What::Lost];
+
+    pub fn word(self) -> &'static str {
+        ["dangling", "unbound", "unknown", "payload", "data", "twice", "missing", "lost"][self as usize]
+    }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Finding {
+    pub node: Id,
+    /// Which of its references it is about.
+    pub reference: Option<usize>,
+    pub what: What,
+    pub why: String,
+}
+
+/// Everything that is not as the kinds say, in the order of the tree. Parts that are not read yet are left out.
+pub fn check(source: &Source) -> Vec<Finding> {
+    let mut found = Vec::new();
+    let kinds = &source.kinds;
+    let mut bytes = Bytes::new(kinds);
+    // What has to be in each kind's nodes.
+    let needs: Vec<Vec<(Name, &str)>> = kinds.kinds().iter().map(|about| needed(kinds, about.reads)).collect();
+    for id in source.walk(source.root()).filter(|&id| source.held(id) == Held::Here) {
+        let mut say = |reference, what, why: String| found.push(Finding { node: id, reference, what, why });
+        let kind = source.kind(id).unwrap();
+        let about = kinds.kind(kind);
+        let payload = source.payload(id);
+        if !matches!(about.reads, Reads::Shape(_)) {
+            say(None, What::Unknown, format!("nothing says how `{}` reads", about.label));
+        } else if !payload.is_empty() {
+            match bytes.wrong(about.reads, payload) {
+                Ok(None) => {}
+                Ok(Some(why)) => say(None, What::Payload, format!("`{}` {why}", about.label)),
+                Err(lost) => say(None, What::Lost, lost.to_string()),
+            }
+        }
+        for (at, one) in source.references(id).enumerate() {
+            let relation = kinds.relation(one.relation);
+            if one.target.is_none() {
+                let label = String::from_utf8_lossy(one.data);
+                say(Some(at), What::Unbound, format!("`{}` waits for \"{label}\"", relation.label));
+                continue;
+            }
+            if source.held(one.target) == Held::Gone {
+                say(Some(at), What::Dangling, format!("`{}` points at {}, which is gone", relation.label, one.target));
+            }
+            if let Ok(Some(why)) = bytes.wrong(relation.reads, Payload::Small(one.data)) {
+                say(Some(at), What::Data, format!("`{}` {why}", relation.label));
+            }
+        }
+        if own::kind(source, id) == own::ELSEWHERE && elsewhere::read(source, id).is_none() {
+            say(None, What::Missing, "it doesn't say which source its node is in".into());
+        }
+        for &(name, word) in &needs[kind.0 as usize] {
+            if !source.children(id).any(|child| kinds.kind(source.kind(child).unwrap()).name == name) {
+                say(None, What::Missing, format!("`{}` has no `{word}`", about.label));
+            }
+        }
+        let mut met = Vec::new();
+        for child in source.children(id) {
+            let kind = source.kind(child).unwrap();
+            let about = kinds.kind(kind);
+            if about.facts & facts::ONE == 0 {
+                continue;
+            }
+            if met.contains(&kind) {
+                let why = format!("{id} has another `{}` already", about.label);
+                found.push(Finding { node: child, reference: None, what: What::Twice, why });
+            }
+            met.push(kind);
+        }
+    }
+    found
+}
+
+/// The fields of a record that are nodes of their own and have to be there.
+fn needed(kinds: &Kinds, reads: Reads) -> Vec<(Name, &str)> {
+    let Reads::Shape(at) = reads else { return Vec::new() };
+    let Shape::Record(record) = &kinds.shapes()[at as usize] else { return Vec::new() };
+    let is_node = |field: &&Field| !field.body && size_of(&field.holds, kinds.shapes()).is_none() && field.says.required;
+    record.fields.iter().filter(is_node).filter_map(|field| Some((field.identity?, field.name.as_str()))).collect()
+}
+
+/// What is wrong with some bytes that are to read one way, or `None`.
+pub fn wrong(kinds: &Kinds, reads: Reads, payload: Payload) -> Result<Option<String>, Lost> {
+    Bytes::new(kinds).wrong(reads, payload)
+}
+
+struct Bytes<'a> {
+    kinds: &'a Kinds,
+    /// Where each shape has bytes that no field covers, once it was asked for.
+    gaps: Vec<Option<Vec<(usize, usize)>>>,
+}
+
+type Fine = Result<(), String>;
+
+impl<'a> Bytes<'a> {
+    fn new(kinds: &'a Kinds) -> Bytes<'a> {
+        Bytes { kinds, gaps: vec![None; kinds.shapes().len()] }
+    }
+
+    fn wrong(&mut self, reads: Reads, payload: Payload) -> Result<Option<String>, Lost> {
+        let Reads::Shape(at) = reads else { return Ok(None) };
+        let shape = &self.kinds.shapes()[at as usize];
+        let (size, length) = (shape.size(), payload.len());
+        let body = if let Shape::Record(record) = shape { record.fields.iter().find(|field| field.body) } else { None };
+        if length < size || body.is_none() && length > size {
+            let more = if body.is_some() { " or more" } else { "" };
+            return Ok(Some(format!("takes {size} bytes{more} and has {length}")));
+        }
+        let take = |at: u64, count: u64| match payload {
+            Payload::Small(bytes) => Ok(Cow::Borrowed(&bytes[at as usize..(at + count).min(length) as usize])),
+            Payload::Large(large) => large.read(at, count).map(Cow::Owned),
+        };
+        let head = take(0, size)?;
+        if let Err(why) = self.shape(at, &head) {
+            return Ok(Some(why));
+        }
+        let (Some(field), Shape::Record(record)) = (body, shape) else { return Ok(None) };
+        let place = record.fields.iter().position(|field| field.body).unwrap_or_default();
+        if record.partial && head[place / 8] & 1 << (place % 8) == 0 && length > size {
+            return Ok(Some(format!("has a value in `{}`, which is unset", field.name)));
+        }
+        let of_field = |why: String| Ok(Some(format!("has in `{}` {why}", field.name)));
+        match &field.holds {
+            Type::Text => {
+                let (mut at, mut left) = (size, Vec::new());
+                while at < length {
+                    let window = take(at, PIECE as u64)?;
+                    at += window.len() as u64;
+                    left.extend_from_slice(&window);
+                    let valid = match std::str::from_utf8(&left) {
+                        Ok(_) => left.len(),
+                        // A letter may go on in the next window.
+                        Err(why) if why.error_len().is_none() && at < length => why.valid_up_to(),
+                        Err(_) => return of_field("bytes that are no UTF-8".into()),
+                    };
+                    left.drain(..valid);
+                }
+            }
+            Type::List(item) => {
+                let Some(one) = size_of(item, self.kinds.shapes()) else { return Ok(None) };
+                let count = (length - size) / one;
+                if (length - size) % one != 0 {
+                    return of_field(format!("{} bytes, which are no whole number of items of {one}", length - size));
+                }
+                if let Some(cells) = cells(record, field, &head).filter(|&cells| cells != count as i128) {
+                    return of_field(format!("{count} items, and its sides say {cells}"));
+                }
+                let can_be_wrong = matches!(**item, Type::Number(Number::Bool) | Type::Shape(_));
+                if !can_be_wrong && field.says.least.is_none() && field.says.greatest.is_none() {
+                    return Ok(None);
+                }
+                let (mut at, window) = (size, (PIECE as u64 / one).max(1) * one);
+                while at < length {
+                    let bytes = take(at, window)?;
+                    for (place, value) in bytes.chunks(one as usize).enumerate() {
+                        if let Err(why) = self.value(item, field, value) {
+                            return of_field(format!("item {}, which {why}", (at - size) / one + place as u64));
+                        }
+                    }
+                    at += window;
+                }
+            }
+            _ => {}
+        }
+        Ok(None)
+    }
+
+    fn shape(&mut self, at: u32, bytes: &[u8]) -> Fine {
+        match &self.kinds.shapes()[at as usize] {
+            Shape::Record(record) => self.record(at, record, bytes),
+            Shape::Choice(choice) => {
+                let tag = choice.tag.size() as usize;
+                let value = choice.tag.whole(&bytes[..tag]).unwrap_or_default();
+                let Some(case) = choice.cases.iter().find(|case| case.value as i128 == value) else {
+                    return Err(format!("is {value}, which none of the choices of `{}` is", choice.name));
+                };
+                let room = choice.room as usize;
+                let mut end = room;
+                if let Some(record) = case.record {
+                    end = room + self.kinds.shapes()[record as usize].size() as usize;
+                    self.shape(record, &bytes[room..end])?;
+                }
+                if bytes[tag..room.max(tag)].iter().chain(&bytes[end.max(tag)..]).any(|&byte| byte != 0) {
+                    return Err(format!("holds more than its case `{}` does", case.name));
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn record(&mut self, at: u32, record: &Record, bytes: &[u8]) -> Fine {
+        let shapes = self.kinds.shapes();
+        for (place, field) in record.fields.iter().enumerate() {
+            let size = size_of(&field.holds, shapes).filter(|_| !field.body);
+            if record.partial {
+                let is_set = bytes[place / 8] & 1 << (place % 8) != 0;
+                if is_set && size.is_none() && !field.body {
+                    return Err(format!("says that `{}` is set, which is a node of its own", field.name));
+                }
+                if !is_set {
+                    let lies = field.offset as usize..(field.offset + size.unwrap_or(0) * field.count) as usize;
+                    if size.is_some() && bytes[lies].iter().any(|&byte| byte != 0) {
+                        return Err(format!("has a value in `{}`, which is unset", field.name));
+                    }
+                    continue;
+                }
+            }
+            let Some(size) = size else { continue };
+            for one in 0..field.count {
+                let value = &bytes[(field.offset + one * size) as usize..][..size as usize];
+                self.value(&field.holds, field, value).map_err(|why| format!("has a `{}` that {why}", field.name))?;
+            }
+        }
+        let gaps = self.gaps[at as usize].get_or_insert_with(|| gaps(record, shapes));
+        let spare = if record.partial { record.fields.len() % 8 } else { 0 };
+        let has_spare = spare > 0 && bytes[record.mask() as usize - 1] >> spare != 0;
+        if has_spare || gaps.iter().any(|&(start, end)| bytes[start..end].iter().any(|&byte| byte != 0)) {
+            return Err("has bytes that are not zero where it has no field".into());
+        }
+        Ok(())
+    }
+
+    fn value(&mut self, holds: &Type, field: &Field, bytes: &[u8]) -> Fine {
+        let number = match holds {
+            Type::Shape(at) => return self.shape(*at, bytes),
+            Type::Number(number) => *number,
+            _ => return Ok(()),
+        };
+        if number == Number::Bool && bytes[0] > 1 {
+            return Err(format!("is {}, which is neither true nor false", bytes[0]));
+        }
+        for (limit, side, words) in [
+            (&field.says.least, Ordering::Less, "below the least"),
+            (&field.says.greatest, Ordering::Greater, "above the greatest"),
+        ] {
+            if let Some(limit) = limit.as_ref().filter(|limit| number.compare(bytes, limit) == Some(side)) {
+                return Err(format!("is {}, {words}, {}", number.text(bytes), number.text(limit)));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// How many items a grid has by the fields that say its sides, or `None` for a list that is no grid.
+fn cells(record: &Record, field: &Field, head: &[u8]) -> Option<i128> {
+    let sides = field.says.sides.iter().map(|&side| {
+        let side = &record.fields[side as usize];
+        let Type::Number(number) = side.holds else { return None };
+        number.whole(&head[side.offset as usize..][..number.size() as usize])
+    });
+    let sides: Vec<i128> = sides.collect::<Option<_>>()?;
+    if sides.is_empty() { None } else { sides.iter().try_fold(1i128, |all, &side| all.checked_mul(side)) }
+}
+
+/// The runs of a record's bytes that no field covers.
+fn gaps(record: &Record, shapes: &[Shape]) -> Vec<(usize, usize)> {
+    let flat = record.fields.iter().filter(|field| !field.body);
+    let end = |field: &Field| Some(field.offset + size_of(&field.holds, shapes)? * field.count);
+    let mut lies: Vec<(u64, u64)> = flat.filter_map(|field| Some((field.offset, end(field)?))).collect();
+    lies.sort_unstable();
+    let (mut at, mut gaps) = (record.mask(), Vec::new());
+    for (start, end) in lies.into_iter().chain([(record.size, record.size)]) {
+        if start > at {
+            gaps.push((at as usize, start as usize));
+        }
+        at = at.max(end);
+    }
+    gaps
+}
