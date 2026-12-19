@@ -5,7 +5,7 @@
 //! belongs to whoever defines their kinds.
 //!
 //! In memory a source is tables (`source`), one for the nodes and one for the values of each kind. On disk
-//! it is blocks and an index of them (`file`), as `FORMAT.md` says byte by byte.
+//! it is blocks and an index of them (`file`), as `FORMAT.md` says byte by byte. `DOCS.md` is how to use it.
 
 pub mod build;
 pub mod bytes;
@@ -24,6 +24,11 @@ pub mod tree;
 
 #[cfg(test)]
 pub(crate) mod chance;
+
+/// The examples in the reference, which are run as tests.
+#[cfg(doctest)]
+#[doc = include_str!("../DOCS.md")]
+struct Reference;
 
 use std::fmt;
 

@@ -1,248 +1,153 @@
 # Vocabulary
 
-The words Supersource uses, one meaning each. A word that needs a qualifier to be understood is
-two words, and the second sense gets an entry of its own.
+The words Supersource uses, one meaning each. A word that needs a qualifier to be understood is two words, and the second
+meaning gets an entry of its own.
 
-Supersource is a storage format for structured data: a filesystem for graphs. These are the
-words for what it stores, how a stored thing is identified, and how it is laid out on disk.
-Words for what is built on top — a language, a document, an editor, version control — belong
-to those layers. The ones most often mistaken for format words are listed at the end, so their
-absence reads as a decision rather than a gap.
+Supersource is a file format for graphs, and a filesystem for what is stored in them. These are the words for what it stores,
+how a stored thing is identified, and how it lies on disk. Words for what is built on top, such as a language, a document or an
+editor, belong to those. The ones most often taken for the format's are listed at the end.
 
 ## The model
 
-**source** — A graph of nodes with one identity. The unit that is opened, saved and shared,
-stored as exactly one file.
+**source**: A graph of nodes with one identity. It is what is opened, saved and shared, and it lies in one file.
 
-**file** — The bytes a source is stored as. Moving, renaming or copying the file does not
-change which source it holds.
+**file**: The bytes a source lies in. Moving, renaming or copying the file leaves the source it holds the one it is.
 
-**node** — One element of a source: a kind, a payload, ordered children and ordered
-references, named by its node id. What a node stands for — a paragraph, a mesh, a function, a
-table row — is the application's to say.
+**state**: A source as it is at one moment. Two files that read as the same nodes hold the same state, however they were saved.
 
-**root** — The node a source starts from. Every other node is beneath it.
+**node**: One element of a source: a kind, a payload, ordered children and ordered references, named by its id. What a node stands
+for, such as a paragraph, a mesh or a table row, is for whoever defines its kind to say.
 
-**child, parent** — Containment. A node has at most one parent and its children are in order.
-Containment is a tree, and it says what is part of what.
+**root**: The node a source starts from. Every other node is under it.
 
-**reference** — An edge from one node to another, carrying a relation. References cross the
-tree and make it a graph; they say what is about what. A reference is an entry in its node's
-ordered list and has no identity of its own, so anything that has to be pointed at is a node.
+**child, parent**: Containment. A node has one parent at most, and its children are in an order. Containment is a tree, and says
+what is part of what.
 
-**relation** — What a reference means, such as `about` or `calls`. Named the way a kind is.
+**tree**: A node with everything under it.
 
-**edge data** — Bytes a reference carries, such as which pixel of an image it addresses. Its
-relation declares their format.
+**reference**: An edge from one node to another. References cross the tree and make it a graph, and they say what is about what.
+A reference is an entry in its node's ordered list with no identity of its own, so anything that has to be pointed at is a node.
 
-**bound, unbound** — A bound reference has a target. An unbound one has none yet, and its edge
-data usually says what it is waiting for, such as a name. Storing one is valid.
+**relation**: What a reference means, such as `about` or `calls`. It is identified as a kind is.
 
-**label** — An unbound reference's edge data, read as what it is waiting for. A bound reference
-has no label; its edge data says which part of its target it addresses.
+**data**: The bytes a reference carries, such as which row of a table it means. Its relation says how they read.
 
-**dangling** — A bound reference whose target was deleted. Also valid: deleting a node never
-touches the references pointing at it, and what a dangling reference means is the
-application's to decide.
+**unbound**: A reference that has no target yet. Its data says what it waits for, such as a name. Storing one is fine.
 
-**payload** — A node's content bytes. Its kind's schema says how to read them. A payload has
-no size limit; one larger than an array is read and written in windows.
+**dangling**: A reference whose target is gone. Deleting a node never touches the references to it, and what one that dangles means
+is for the application to decide.
 
-**payload storage** — Where a source keeps all its payloads in memory: a pool of segments, with
-each node holding an address and a length into it. The pool has no size limit either.
-
-**segment** — One block of payload storage. A file opened from disk can serve as a segment
-itself, so its payloads are read where they lie instead of being copied into memory.
+**payload**: A node's own bytes. Its kind's record says how to read them. A payload of more than 64 KB is **large** and lies in
+pieces of 1 MB, which are read when they are asked for.
 
 ## Identity
 
-**node id** — A 64-bit number naming a node within its source. Ids are handed out in
-increasing order, never twice, and never renumbered, because other sources refer to nodes by
-id.
+**id**: The number that names a node in its source. Each is given out once, so it names one node or none, ever. It is written as
+`n12`.
 
-**next id** — The one number a source keeps about the nodes it no longer has: the id it will
-hand out next. An id below it with no node was deleted; an id at or above it never existed.
+**next id**: The id the next new node gets. One below it with no node was deleted.
 
-**deletion** — Removing a node and everything beneath it. Nothing of it is kept in the file.
-The delete operation holds what it removed for as long as somebody keeps the operation, which
-is what lets a session take a deletion back under the same ids.
+**source id**: 128 bits, made when a source is created. A copied file holds the same source, and giving the copy another identity is
+a deliberate act.
 
-**source id** — A 128-bit identity minted when a source is created. A copied file holds the
-same source, and giving a copy an identity of its own is a deliberate act.
+**state's hash**: A SHA-256 of a state. The source id says which source, and the state's hash which version of it.
 
-**content hash** — The SHA-256 of a source's state: its live nodes by id, with their kinds'
-names, payloads, children and references, and the schemas in use. A source id says *which*
-source; a content hash says *which version* of it, however the file happens to be saved.
+**tree's hash**: A SHA-256 of a node and all that is under it, the same wherever the tree lies and whatever ids it has inside. It
+tells in one comparison whether a part changed.
 
-## Kinds and schemas
+## Kinds and records
 
-**kind** — What a node is: an identity, a label and a schema. A node can change kind without
-changing identity. Identity is which thing; kind is what it is now.
+**kind**: What a node is. A node can be given another kind and stays the node it is.
 
-**kind identity** — Which kind a kind is: the source id of the library that declares it, plus a
-number there, which the library states or which is made from the name the kind was first given. A
-rename keeps it.
+**identity of a kind**: The source id of the library that declares it and a number there. A rename keeps it. Relations, records,
+choices, cases and fields have one too.
 
-**label** — The name a kind or relation is shown by, carried beside its identity in every file.
-Two kinds may share a label.
+**label**: What a kind or a relation is called. Two kinds may have one label.
 
-**qualified name** — A kind's or relation's identity with its label (`QualifiedName`). A
-qualified name made from a library and a name stands for the kind the library calls by that name.
+**library**: A source that declares kinds. Any source can.
 
-**kind library** — A source that declares kinds and relations. Its source id is the library
-half of their identities.
+**record**: What the bytes of a payload or of a reference's data are: fields, each with a name, a type and a place.
 
-**schema** — What a kind declares about its nodes, so a reader without the kind's software can
-walk them, check them and write them back unchanged: its structural facts and its payload format.
+**field**: One value of a record. It lies **in place** in the record's bytes, or it is the record's **body**, or it is **apart**, a
+node of its own whose kind is the field.
 
-**embedded schema** — Every file carries the schema of every kind and relation it names, so it
-can be read with nothing else installed, and a kind library's file also carries the kinds it
-declares. This is what makes a stranger's file readable.
+**body**: The one field that lies after the others and goes on to the end of the payload: a text, bytes or a list.
 
-**uninterpretable** — A node whose kind has no schema in the file. It is still read and written
-back unchanged; nothing can say what it holds.
+**choice**: A value that is one of some **cases**, such as `none` or `far`. A case may hold fields of its own.
 
-**structural fact** — A yes or no a schema states about its nodes' structure: whether the
-interior is opaque, whether the order of the children means anything, whether a node
-annotates its parent.
+**shape**: A record or a choice as a file describes it.
 
-**payload format** — How a kind's payload bytes, or a relation's edge data, read without its
-software. One of six: **none**, **opaque**, **text**, **text after a header**, **one** element, or
-**many** elements after an optional header. Stated once per kind; a node stores only its bytes.
+**layout**: What a shape says of where its bytes lie. Two shapes with one layout read the same bytes alike, whatever they say of them
+beside that, and a layout has a hash.
 
-**opaque** — Bytes with no declared reading. Preserved exactly and never interpreted.
+**usual value**: What a field is where nobody says. A new field has it in the nodes that were there before it.
 
-**text** — UTF-8.
+**unset**: A field of a record whose fields may be missing, when it is. So a record can say one field of another alone.
 
-**element** — The unit a *one* or *many* payload is made of. Always a fixed size, so element *n*
-of a *many* payload is found without reading the others. An element is either just sized, which
-lets a reader find it but not look inside, or described by fields.
-
-**field** — A named scalar at an offset inside an element or a header, optionally repeated a fixed
-number of times: `position f32×3 @0`. Fields are what let a stranger read a vertex, a row or a
-pixel. There are no nested elements, variable-length fields or strings inside an element;
-those make a type system, which is a language's.
-
-**scalar** — `i8` to `i64`, `u8` to `u64`, `f16`, `f32`, `f64` or `bool`, little-endian.
-
-**header** — Fixed-size bytes before the elements of a *many* payload or the text of a *text
-after a header* one, such as an image's width and height, or an address before a name. Described
-the same way an element is.
-
-## On disk
-
-**section** — A framed block of a file: an id, a length and the bytes. A reader skips a section
-it does not know and writes it back unchanged, which is how an older reader keeps what a newer
-writer added.
-
-**identity section** — The source id, the root and the next id.
-
-**name tables** — The kind names and the relation names a file uses, each listed once. A node
-refers to its kind by position in the table, so it stores a small number rather than a name.
-
-**nodes section** — Every node: its kind, its payload, its children and its references. Each
-thing is written once — a parent is read off its children, and a payload's length is written only
-when its format lets it vary.
-
-**schema section** — The embedded schemas.
-
-**checksum** — A SHA-256 over the file's sections. It tells a tool whether the bytes changed
-since they were written, and it is how a save refuses to overwrite a file somebody else changed
-in the meantime. It is about bytes; the content hash is about state.
-
-**journal** — Operations appended to the end of a file instead of rewriting it, so a small edit
-to a large file costs a small write. Replayed onto the nodes when the file is read and folded
-into them by the next full write. A journal records operations forward and keeps nothing they
-replaced.
-
-**full write, append** — The two ways a save happens: write every section afresh, or append a
-journal. A save appends when it can and writes in full otherwise.
-
-**format version** — A major and a minor number. A minor version adds sections an older reader
-can skip. A major version changes what every reader has to understand, and `upgrade` rewrites a
-file in the current one.
-
-**retired section** — A section id that is no longer written. Readers skip it, the next save
-drops it, and the id is never given to anything else. Section 5 once held a log of every edit
-ever made.
-
-## Change
-
-**operation** — One change to a source: insert, delete, move, set payload, splice, connect,
-disconnect, reorder, wrap, unwrap or retype. It names nodes by id. Applying it captures what it
-replaced, so it can be inverted. One operation carries at most 2 GB of new bytes; a larger payload
-is built by several. An operation that destroys more than that of one payload has no inverse.
-
-**inverse** — The operation that takes another one back. The format can compute it because it
-is the only thing that knows what an edit destroyed.
-
-**log** — The operations applied since a source was opened. Session state, never stored: a file
-holds a state, not the edits that produced it. The format keeps it because only the format knows
-what an edit destroyed; how edits group into one undo, and what undo means, is the application's.
-
-**splice** — Replacing a range of a payload's bytes, so a one-character edit to a long text
-does not replace the whole payload.
-
-**wrap, unwrap** — Moving a run of siblings into a new node at their position, and moving them
-back out.
-
-**retype** — Changing a node's kind while keeping its id, so everything pointing at it still
-does.
+**fact**: A yes or no that a kind says of its nodes: that the order of their children counts, that they are about the node they lie
+in, that a node holds one at most, that they are for editing alone, or that what is in them is bytes to keep.
 
 ## Beyond one source
 
-**dependency** — A node holding the address of another source this one refers into, once
-however many references go there: its source id, its content hash when pinned, and its locator.
-Moving to a new version of that source is one edit of this node. A foreign file that is not a
-source is a dependency too.
+**dependency**: A node that says once which other source this one names, in which state, and where to look for it.
 
-**external reference** — A node standing for one node in a dependency. Its payload is the node id
-there, and its first reference, `of`, names the dependency. Ordinary references point at it, so a
-reference into another source is drawn exactly like a local one.
+**elsewhere**: A node that stands for one node of a dependency. References point at it as at any other node.
 
-**locator** — Where to fetch the target. A hint only; the source id and the content hash say
-what the target is.
+**locator**: Where to look for a dependency. The source id and the state's hash say whether what is found is it.
 
-**pinned** — A dependency that carries a content hash, and so names one exact version. To
-**repin** is to move a dependency to the content hash of the version there now.
+**pinned**: Said of a dependency that names one state.
 
-**workspace** — The loaded sources an external reference is resolved against. Like a mount
-table: the format resolves, and the application decides what to load.
+**build**: A source made from an edited one for those who read it, play it or run it, without what only its editing needs.
 
-## Tools
+## On disk
 
-Tools compute over the format and live beside it. They never write kinds of their own into
-somebody's content.
+**block**: A run of bytes with a hash. Nodes, pieces of large payloads, the index and what the kinds are lie in blocks.
 
-**validate** — Checks a source's structure: every index in range, one parent per node, a tree
-under the root.
+**part**: A block of nodes as the index knows it: which nodes it holds, which kinds, and where it lies. A source can be read a part
+at a time.
 
-**rules** — Further checks a caller chooses to apply: no dangling references, no unbound ones,
-payloads and edge data matching their formats, and every kind interpretable.
+**piece**: One megabyte of a large payload, or what is left at its end.
 
-**missing** — What a source refers to and does not have: its unbound and dangling references.
-A valid state, which the `missing` verb lists.
+**index**: The list of every part. It is enough to show what a source holds, and to ask for the rest.
 
-**diff** — The operations that turn one state of a source into another. There is no matching
-step: node 12 in one state is node 12 in the other.
+**head**: The block that says what a file holds now. A save writes a new one, and two **slots** at the start of the file say which is
+the newest.
 
-**merge** — Combining two states that share a base, node by node. What it decided, conflicts
-included, is returned to the caller and never written into the content.
+**copy**: A file of the same state, which may lack some of the parts and knows which.
+
+**dead**: Said of bytes in a file that no head names, since a save wrote others in their place. Compacting a file leaves them out.
+
+**described**: How much a file says of its kinds: the hash of each layout (**sealed**), that and the state of its library, its whole
+shape, or that with notes and units.
+
+## Change
+
+**change**: One thing done to a source: add, delete, move, retype, set, splice, connect, disconnect, or say what a kind is.
+
+**splice**: Some bytes of a payload put in the place of others.
+
+**step**: Changes that are made together or not at all. Making one answers the step that takes it back.
+
+**file of changes**: Steps that stand on one state of a source. Work since the last save, work done away from others, and a proposal
+are all this.
+
+**merge**: Two states that came from one, put together. What both sides changed is a **decision**, and where they can't both stand it
+is a **conflict**.
+
+**graft**: A tree as one state has it, put into another state under the same ids.
+
+**foreign file**: A file of another program that holds a state of a source, such as a picture it was read from or is written to.
 
 ## Not the format's words
 
-These belong to what is built on Supersource. A file can hold any of them as content, and the
-format has no opinion about what they mean.
+These belong to what is built on Supersource. A source can hold any of them, and the format has no opinion on what they mean.
 
-- **history, commit, branch, version control** — which states are worth returning to is an
-  application's to keep. The format supplies the parts: identity, content hashes, diff and
-  merge.
-- **derived, generated** — an application says what a node was made from with a reference.
-- **display shape, colour** — how a kind looks is an application's.
-- **actor, author** — who did something.
-- **document, program, scene, paragraph, function** — kinds, which libraries define.
-- **scope, declaration, binding, hole** — what a name refers to is a language's question. The
-  format says only whether a reference is bound, unbound or dangling.
-- **vocabularies** — shared kinds such as `tag`, `span` and `about` belong to a kind library
-  built on the format, not to the format.
-
+- **history, commit, branch, version control**: which states are worth going back to is for an application to keep. The format
+  supplies identities, hashes, steps and merging.
+- **who**: who made a change, and who may.
+- **prefab, instance, override**: an original and what follows it. They are nodes with references, and what following means is for
+  the application.
+- **colour, icon, layout on a screen**: how a kind looks.
+- **document, program, scene, paragraph, function**: kinds, which libraries declare.
+- **scope, declaration, binding**: what a name means is a language's question. The format says whether a reference is bound, unbound
+  or dangling.

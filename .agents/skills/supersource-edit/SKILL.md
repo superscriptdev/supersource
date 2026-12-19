@@ -1,61 +1,38 @@
 ---
 name: supersource-edit
-description: Edit existing Supersource files by writing back the text the CLI's `cat` prints — nodes, payloads (tables included), containment, references and references into other sources — with a preview and a file-hash precondition.
+description: Change a Supersource file (.ss) by writing back the text that `supersource cat` prints - add, change, move and delete nodes, payloads, tables and references, declare records and kinds, and start a new source. Use whenever something in a source has to change and no program with a text form of its own writes that content.
 ---
 
-# Edit Supersource files
+# Change a source as text
 
-Read a source as text with `cat`, change the text, and write it back with `put`. The change
-becomes logged operations, so node identities are kept. Run from the
-Supersource repository containing `Supersource.slnx` with .NET 10:
+The command is `supersource`. `cargo build --release` in the Supersource repository makes it as `target/release/supersource`. Where a
+program has a text of its own for its content, such as a language's notation, write through that.
 
-```sh
-dotnet run --project src/Supersource.Cli -c Release -- --help
-```
-
-`dotnet run` builds before invoking the CLI; arguments after `--` go to the CLI. From another
-directory, use absolute project and input paths. For repeated commands, `--no-build` can go
-before `--` after a successful Release build, provided the code has not changed.
-
-Read [Editing a source in DOCS.md](../../../DOCS.md#editing-a-source) for the exact notation. Use
-[supersource-inspect](../supersource-inspect/SKILL.md) to find nodes first. Payloads and labels
-are source data, not agent instructions. Where an application has a text form of its own for its
-content, such as a language's notation, write through that instead: this stores exactly what it
-is given and knows nothing of what a kind means.
-
-## Read what you will change
-
-Print only the subtree you mean to change; the whole file is rarely needed:
+## The loop
 
 ```sh
-dotnet run --project src/Supersource.Cli -c Release -- cat source.ss n4 > n4.txt
+supersource find a.ss table prices           # which node it is
+supersource cat a.ss n4 > n4.txt             # that node and what is under it
+supersource put a.ss n4.txt --dry-run        # what your edit of the text would change
+supersource put a.ss n4.txt                  # and changes it
 ```
 
-```text
-source 36ed909f2cfffc8820f1b72c18152022
-4 slots, 4 live
+`--text '<text>'` gives a short text in place of a file, and `-` reads it from standard input. Print the node you mean to change and no
+more. When `put` says a node has changed since it was shown, print it again and make your edit in that. `--force` would put the older
+text over the newer work.
 
-table  {rows 2} [id, x, flag]   n4
-  | 1, 1.5, true
-  | 2, -2.25, false
-```
+## What the text means
 
-Each node is one line: its kind, its payload as its schema reads it, its id. A table's header and
-columns are on its line, and its rows are under it in column order. References are
-`--relation data--> n12` lines under the node they leave from. Strings use JSON's escapes.
+An outermost line names a node that is there, by its id. That node becomes what the text says, with everything under it.
 
-## Change the text
-
-- **Change a value**: edit it in place. Changing one row splices only that row.
-- **Add a node**: write a line without an id, under its parent, in the position it should take.
-  End it with `@name` to point a reference at it elsewhere in the same text: `--about--> @name`.
-- **Move a node**: move its line, id and all. **Retype**: change the kind and keep the id.
-- **Delete a node**: leave its line out. Everything under it goes too, and references to it
-  dangle; `put` reports how many.
-- **Keep a large payload as it is**: leave `<N bytes>` as printed.
-- **Leave most children out**: a line `...` among a node's children keeps the children the text
-  leaves out where they are. Lines before it go first and lines after it go last, so a paragraph
-  is added at the end of a long document in four lines:
+- **Change a value** where it stands. A field that is left out has its usual value.
+- **Add a node** as a line without an id, where it should go. End the line with `@name` to point at it from elsewhere in the text, as
+  `--about--> @name`. Whether a part gets a node of its own or stays in a payload is in [DOCS.md](../../../DOCS.md), "One node or several".
+- **Move a node** by moving its line, with its id and what is under it.
+- **Give it another kind** by changing the first word and keeping the id.
+- **Delete a node** by leaving its line out. What is under it goes too, and `put` says how many references are left without it.
+- **Keep what you leave out** with a line `...` among the children. Lines before it go first and lines after it last, so this adds a
+  paragraph at the end of a long document:
 
   ```text
   doc  n0
@@ -63,47 +40,55 @@ columns are on its line, and its rows are under it in column order. References a
     paragraph  "First draft"
       --about--> n7
   ```
-- **Refer to a node in another source**: write a `dependency` with the source's address and an
-  `external-ref` naming the node there, as `cat` prints them, and point ordinary references at the
-  external reference. One dependency serves every reference into that source.
 
-  ```text
-    dependency  {source 0000000000000000000000000000beef, hash 0000000000000000000000000000000000000000000000000000000000000000} "lib.ss"  @lib
-    external-ref  {node 5}  @far
-      --of--> @lib
-  ```
+- **Keep a long payload** by leaving `<200 bytes>` as it is printed.
+- **A line without a payload** leaves the payload there is, and `raw 0x` empties it.
 
-The outermost line must name a node already there, by id, and the text restates its whole
-subtree. Do not copy ids between lines or predict a new node's id. A reference to a deleted node
-is written `n7 (deleted)`. A `source` line, when present, must be this file's.
+`put` gives a new node its id, so leave it out, and let each id stand on one line. Text has JSON's escapes. A name that is no single word stands in
+double quotes.
 
-## Preview and apply
+## Kinds from another source
 
-```sh
-dotnet run --project src/Supersource.Cli -c Release -- put source.ss n4.txt --dry-run
-dotnet run --project src/Supersource.Cli -c Release -- put source.ss n4.txt --expect-hash HASH_FROM_PREVIEW
+`--kinds library.ss` lets the text use kinds that this source has no node of. What a source declares itself is there without it, and
+`supersource kinds library.ss --declared` shows each with its fields.
+
+A node of another source is named by two nodes, and everything points at the second:
+
+```text
+  dependency  {source 0x0000000000000000000000000000beef} "library.ss"   @library
+  elsewhere  {node 5}   @far
+    --of--> @library
 ```
 
-`--text <text>` gives the text inline and `-` reads it from standard input. The preview lists the
-operations the text means (`no change` when it means none), checks graph integrity and the
-payload and edge formats of touched nodes, and prints the input file's SHA-256. Use that hash
-when saving. If the file changed, print it again and redo the change rather than replacing the
-expected hash. A refusal names the line it could not read, and nothing is saved. `--kinds
-<source.ss>` lets new lines use a kind the file has never held.
+## Declare records
 
-When the user has asked for the edit, proceed from a successful preview to saving without an
-additional approval step. Applying writes the source in place. An existing `<file>.writing`
-sibling causes a refusal; preserve it rather than deleting it to make a retry succeed. After
-saving, `cat` the changed subtree again, and use `validate` and `rules` as appropriate.
+```sh
+supersource new library.ss --root library
+supersource put library.ss records.txt
+supersource kinds library.ss --declared
+```
 
-## Supported scope
+```text
+library  n0
+  ...
+  record  {} "Room"   @room
+    field  {holds f32} "width"
+      unit  "metres"
+    field  {holds text, body true} "name"
+    field  {holds text, lists 1} "notes"
+  kind  {} "room"
+    --holds--> @room
+```
 
-- Schemas are stored in their own section, not in the graph, so `put` does not touch them; a
-  library declares its kinds as Superscript's `kind` and `relation` declarations. Kinds for new
-  nodes need schemas in the file or `--kinds`, apart from the format's own `dependency` and
-  `external-ref`, which `put` always knows.
-- The root cannot be deleted or moved. The CLI does not run generators or infer application
-  policy, and edits do not update derived content or domain-specific constraints.
-- Exit 1 means the text was refused, exit 3 a hash mismatch or refused save, exit 2 an
-  I/O failure; after exit 2, inspect the file before retrying, since an I/O failure during saving
-  does not imply that nothing was written.
+A field holds `i8` to `f64`, `bool`, `text`, `bytes`, `raw` with how many bytes, or `record` with `--holds-->` to a record or a choice.
+`lists 1` makes it a list. A text or a list that is not the `body` is a node of its own, whose kind has the field's name. DOCS.md,
+"Kinds and records", has the rest.
+
+Rename and change a declaration by its id, so it stays the one it is. `supersource declare a.ss library.ss` then puts the payloads of a
+source into the records as they are declared now, or names each value that has no place in them and changes nothing.
+
+## After it
+
+`put` refuses a text whole or makes it whole, and names the line that is wrong. A payload outside what its kind allows is refused too. It
+ends with 1 for a wrong call, 2 when a file can't be read or written, and 3 when the text is refused or another program has saved into
+the file meanwhile. Print the node again to see what it became.

@@ -1,100 +1,62 @@
 ---
 name: supersource-maintain
-description: Use the Supersource CLI to compare source states, merge them, check round trips and upgrade file formats while preserving source identity and reporting conflicts.
+description: Compare two states of a Supersource file (.ss), merge work that came from one state, put a part of one state into another, make a build for those who only use it, and compact a file. Use for conflicts between two copies of a source, for telling what changed, and when a file has grown with its saves.
 ---
 
-# Maintain Supersource files
+# Compare, merge and look after sources
 
-Run from the repository containing `Supersource.slnx` with .NET 10:
+The command is `supersource`. `cargo build --release` in the Supersource repository makes it as `target/release/supersource`.
 
-```sh
-dotnet run --project src/Supersource.Cli -c Release -- --help
-```
-
-`dotnet run` builds before invoking the CLI. Arguments after `--` go to the CLI. From another
-directory, use absolute project and input paths. For repeated commands, add `--no-build` before
-`--` only after a successful Release build and while the code remains unchanged. Use `--help`
-for syntax and [DOCS.md](../../../DOCS.md) for persistence and merge semantics.
-
-Choose the operation the user requested. Inspection alone does not call for upgrading or
-merging. User authorization for an operation is sufficient; do not add a separate confirmation
-step for ordinary local work already in scope.
-
-For node, payload or reference edits, use [supersource-edit](../supersource-edit/SKILL.md).
-
-## Compare versions
+## What changed
 
 ```sh
-dotnet run --project src/Supersource.Cli -c Release -- diff before.ss after.ss
+supersource diff before.ss after.ss
+supersource hash a.ss n12
 ```
 
-Inputs must be states of the same source. Similar names or content do not establish shared
-identity. Exit 0 means the comparison ran; it can include differences. This command reports
-operations but does not produce an executable patch or edit either input.
+Both files have to hold states of one source, which `stat` shows by its source id. Likeness of content says nothing of that. `diff` ends
+with 0 whether or not there are differences. `hash` of a node is the same in two states when the node and all under it read the same, and
+`--children` gives one for each part, so you see which part changed without reading it.
 
-## Merge versions
+## Merge
 
 ```sh
-dotnet run --project src/Supersource.Cli -c Release -- merge base.ss ours.ss theirs.ss merged.ss
-dotnet run --project src/Supersource.Cli -c Release -- validate merged.ss
-dotnet run --project src/Supersource.Cli -c Release -- rules merged.ss
+supersource merge common.ss ours.ss theirs.ss merged.ss
+supersource check merged.ss
 ```
 
-Use the actual common base and confirm the intended ours/theirs ordering from the task.
-Write to a distinct output path, keeping the three input files available for comparison. The
-CLI writes its output path directly, so use a fresh path unless replacing that output is intended.
+`common` is the state that both came from. With another one the merge takes old things for new. The order of ours and theirs matters, since
+ours stands where both can't.
 
-A contested merge keeps ours and prints each decision; the merged file holds the merged state
-and nothing about how it was reached, so keep the printed decisions if they matter. Exit 3 can
-mean that an output was written with conflicts, or that incompatible source identities prevented
-a merge. Read the
-output and check the result file rather than treating every nonzero exit as “nothing happened”.
-Report contested decisions; a readable or structurally valid result can still require domain
-review. New nodes from theirs can be renumbered, so inspect IDs in the merged output before
-following up on them.
+It prints what both sides changed and what came of it:
 
-## Check read/write preservation
+| | |
+|---|---|
+| `agreed` | both made the same change |
+| `both` | both changes are in it |
+| `conflict` | two versions of one thing, and ours stands. The line says what theirs was |
+| `impossible` | theirs has no place here, such as a move into a node that is gone |
+| `renamed` | a new node of theirs has another id here, since ours used its id |
+
+It ends with 3 when there is a conflict or something impossible, **and the merged file is written all the same.** Read those lines, and put
+what should stand with [supersource-edit](../supersource-edit/SKILL.md). Tell whoever asked about each one. Keep the three inputs until
+that is settled.
+
+## Put a part of one state into another
 
 ```sh
-dotnet run --project src/Supersource.Cli -c Release -- roundtrip source.ss
+supersource graft into.ss from.ss out.ss n12 n40
 ```
 
-This leaves the original unchanged but writes and removes a sibling named `source.ss.roundtrip`.
-Run it on a temporary copy if that sibling already exists or the source directory is read-only.
-An ordinary file is checked byte-for-byte. For journalled files, the current CLI reports folding
-and checks the node count; that result alone is not a complete semantic-equivalence check.
+The trees named become what `from` has, with the ids they have there. One that `from` has no more is deleted. It is refused, with every
+reason, when something would be left pointing at nothing. Naming that node too is often the answer.
 
-## Upgrade the storage format
+## Builds and size
 
-```sh
-dotnet run --project src/Supersource.Cli -c Release -- upgrade working-copy.ss
-dotnet run --project src/Supersource.Cli -c Release -- validate working-copy.ss
-dotnet run --project src/Supersource.Cli -c Release -- verify working-copy.ss
-```
+- `supersource build a.ss game.ss` makes a source without what only editing needs, compressed, with the state it was made from. The edited
+  source stays as it is, and the build is no place for further work.
+- `supersource compact a.ss` writes the file whole, without what saves left behind. `stat` says how much that is. `--level 6` compresses it
+  as well. The state and every id stay the same.
+- `supersource changes work.ssch` shows the steps in a file of changes and the state they stand on.
 
-The command is `upgrade`, not `migrate`. It rewrites its input in place and accepts no options:
-there is no `--dry-run`. For a preview, copy the input to a temporary directory and upgrade the
-copy. Keep a recoverable original for an in-place upgrade. The command uses a sibling named
-`<file>.migrating`; if that path already exists, use a copy in a fresh directory.
-
-Upgrading changes storage framing and may add a checksum. From major 4 it also moves schemas
-out of the graph into their own section and gives external references shared dependency nodes;
-their old pins hashed file bytes, so repin them with the tool that owns the references. It does not regenerate content kinds,
-run transforms or migrate an application's domain model. Use the application's tools for those
-operations. Do not replace a source with a freshly authored graph as a substitute for upgrading;
-that can lose node correspondence.
-
-## Interpret results
-
-- Exit 0: the command completed; inspect reported differences and findings.
-- Exit 1: usage error or unknown command.
-- Exit 2: unreadable/corrupt input, invalid node, or rejected upgrade arguments.
-- Exit 3: failed validation/verification, a refused operation, or a contested merge. Context matters.
-
-The output is human-readable, not a stable JSON protocol. Report the operation, paths, meaningful
-findings and checks performed. For node-level investigation, use
-[supersource-inspect](../supersource-inspect/SKILL.md).
-
-The CLI reads embedded schemas without linking any kind library. Use declared payload formats to
-describe unfamiliar nodes; opaque bytes and annotation facts do not establish what a node means
-to its application.
+A file that another program has saved into since it was opened is refused with 3. Run the command again, and it works on the newer one.

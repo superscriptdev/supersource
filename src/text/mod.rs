@@ -114,7 +114,21 @@ impl Called {
                 });
             }
         }
-        Err(format!("there is no {} `{}` here", if is_kind { "kind" } else { "relation" }, self.label))
+        let labels = |kinds: &Kinds| -> Vec<String> {
+            let all = if is_kind { kinds.kinds() } else { kinds.relations() };
+            all.iter().map(|about| about.label.clone()).collect()
+        };
+        let mut near: Vec<String> = [&*kinds].into_iter().chain(more.iter().copied()).flat_map(labels).collect();
+        near.sort();
+        near.dedup();
+        // All of a few, and of many those that are spelled much like it.
+        if near.len() > 20 {
+            let start: String = self.label.chars().take(3).collect::<String>().to_lowercase();
+            near.retain(|label| label.to_lowercase().contains(&start) && !start.is_empty());
+            near.truncate(20);
+        }
+        let near = if near.is_empty() { String::new() } else { format!(". There is {}", near.join(", ")) };
+        Err(format!("there is no {} `{}` here{near}", if is_kind { "kind" } else { "relation" }, self.label))
     }
 
     fn place(&self, kinds: &Kinds, is_kind: bool) -> Result<Option<u16>, String> {
