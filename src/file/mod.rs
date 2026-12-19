@@ -1,29 +1,37 @@
 //! A source on disk: blocks and an index of them. `FORMAT.md` has every byte of it.
 //!
 //! [`File::open`] reads the index alone, and answers a source that knows all its parts and has read none. Then
-//! [`File::read_part`] reads one, and [`File::read_all`] the rest. [`File::save`] adds the blocks that changed at the end of the
-//! file, and [`create`] writes a file whole.
+//! [`Source::read_part`] reads one, and [`Source::read_all`] the rest. [`File::save`] adds the blocks that changed at the end of
+//! the file and leaves unread parts as they are, and [`create`] writes a file whole. [`File::copy`] makes one that holds some of
+//! the parts.
 
 mod beside;
 mod block;
+mod copy;
 mod cut;
 mod index;
+mod parts;
 mod store;
+mod write;
 
-use crate::bytes::{Corrupt, deflate::deflate};
+use crate::bytes::{Corrupt, Read, Reader, Writer};
 use crate::kinds::Kinds;
-use crate::source::{Held, Lost, NO_ROW, Payload, Piece, Refused, Source, Unread};
-use crate::{Hash, Id};
-use cut::Cut;
-pub use index::{Entry, MAJOR, MINOR, Part, Top};
-use index::{Head, Named, Slot};
+use crate::source::{Lost, Refused, Source};
+use crate::{Hash, corrupt};
+pub use copy::Keep;
+use index::{Head, Slot};
+pub use index::{MAJOR, MINOR, Part, Top};
 pub(crate) use index::{read_kinds, write_kinds};
+pub(crate) use parts::Index;
+use parts::{renumber, stand_ins};
 use std::collections::HashMap;
 use std::fmt;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 pub use store::{Place, Store};
+use write::{Made, Out, write_to};
+pub use write::{create, state, write};
 
 /// How much a file says about its kinds. Each level says all that the one before it does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default)]
@@ -104,15 +112,68 @@ impl From<std::io::Error> for Failed {
     }
 }
 
-/// An open file. It reads a source's parts as they are asked for, and knows where every block lies, so a save writes what changed.
+/// A file of another program that holds a state of a source, such as the picture it was read from or is written to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Foreign {
+    /// The hash of the file's bytes, which says whether one that is found is it.
+    pub bytes: Hash,
+    /// Where to look for it.
+    pub locator: String,
+    /// What read or wrote it, and which version of that, since another may make other nodes of the same bytes.
+    pub by: String,
+}
+
+impl Foreign {
+    pub(crate) fn write(&self, w: &mut Writer) {
+        w.raw(&self.bytes.0);
+        w.text(&self.locator);
+        w.text(&self.by);
+    }
+
+    pub(crate) fn read(r: &mut Reader) -> Read<Foreign> {
+        Ok(Foreign { bytes: r.hash()?, locator: r.text()?.into(), by: r.text()?.into() })
+    }
+}
+
+/// The type of the block that lists those.
+const FOREIGN: u64 = 1;
+
+fn write_foreign(all: &[(Hash, Foreign)]) -> Vec<u8> {
+    let mut w = Writer::new();
+    w.u8(7);
+    w.uvar(all.len() as u64);
+    for (state, foreign) in all {
+        w.raw(&state.0);
+        foreign.write(&mut w);
+    }
+    w.bytes
+}
+
+fn read_foreign(bytes: &[u8]) -> Read<Vec<(Hash, Foreign)>> {
+    let r = &mut Reader::new(bytes);
+    let form = r.u8()?;
+    if form != 7 {
+        return corrupt!("the list of other programs' files begins with {form}");
+    }
+    let mut all = Vec::new();
+    for _ in 0..r.count(66, "the files of other programs")? {
+        all.push((r.hash()?, Foreign::read(r)?));
+    }
+    r.end("the list of other programs' files")?;
+    Ok(all)
+}
+
+/// An open file. It knows where every block lies, so a save writes what changed.
 pub struct File {
-    store: Arc<Store>,
+    index: Arc<Index>,
     path: Option<PathBuf>,
     slot: Slot,
     head: Head,
-    entries: Vec<Entry>,
-    /// Where each piece of a large payload lies.
-    pieces: HashMap<Hash, Place>,
+    /// The kinds that the index names, by the numbers it has for them.
+    kinds: Kinds,
+    /// The files of other programs that go with it, each with the state that it holds. The source has changed since one was
+    /// written when its state is another. A save writes the list.
+    pub foreign: Vec<(Hash, Foreign)>,
     /// The source the file was last the same as, and its count of changes then.
     saved: u64,
     clock: u32,
@@ -123,8 +184,7 @@ pub struct File {
 impl File {
     /// Opens a file and reads its index. The source knows every part, and has read none.
     pub fn open(path: impl AsRef<Path>) -> Result<(File, Source), Failed> {
-        let store = Store::Disk(std::fs::File::open(&path)?);
-        let (mut file, source) = File::of(store)?;
+        let (mut file, source) = File::of(Store::Disk(std::fs::File::open(&path)?))?;
         file.path = Some(path.as_ref().to_path_buf());
         Ok((file, source))
     }
@@ -133,10 +193,11 @@ impl File {
         File::of(Store::Memory(bytes))
     }
 
-    /// A file read whole, with every part in the source. A damaged part is an error here, and [`File::read_all`] reads around it.
+    /// A file read whole, with every part in the source. A damaged part is an error here, and [`Source::read_all`] reads around
+    /// it.
     pub fn read(path: impl AsRef<Path>) -> Result<(File, Source), Failed> {
-        let (mut file, mut source) = File::open(path)?;
-        match file.read_all(&mut source).into_iter().next() {
+        let (file, mut source) = File::open(path)?;
+        match source.read_all().into_iter().next() {
             Some((_, lost)) => Err(lost.into()),
             None => Ok((file, source)),
         }
@@ -173,19 +234,23 @@ impl File {
         let head = Place { offset: slot.offset, length: slot.length, stored: 0, hash: slot.hash };
         let head = Head::read(&store.read(&head)?)?;
         let kinds = index::read_kinds(&store.read(&head.kinds)?)?;
-        let mut entries = Vec::new();
+        let mut parts = Vec::new();
         for page in &head.pages {
-            index::read_page(&store.read(page)?, &kinds, &mut entries)?;
+            index::read_page(&store.read(page)?, &kinds, &mut parts)?;
         }
-        let pieces = entries.iter().filter(|entry| entry.part.is_none()).map(|entry| (entry.place.hash, entry.place)).collect();
-        let source = stand_ins(&head, kinds, &entries)?;
+        let index = Index::new(store.clone(), parts);
+        let source = stand_ins(&head, kinds.clone(), &index)?;
+        let mut foreign = Vec::new();
+        for (_, place) in head.others.iter().filter(|(what, place)| *what == FOREIGN && place.is_held()) {
+            foreign = read_foreign(&store.read(place)?)?;
+        }
         let (saved, clock) = (source.tag.number(), source.clock);
-        Ok((File { store: store.clone(), path: None, slot, head, entries, pieces, saved, clock, fell_back: false }, source))
+        Ok((File { index, path: None, slot, head, kinds, foreign, saved, clock, fell_back: false }, source))
     }
 
-    /// Every block, in the order of the source. A part is read by its place here.
-    pub fn index(&self) -> &[Entry] {
-        &self.entries
+    /// Every part, in the order of the source.
+    pub fn parts(&self) -> &[Part] {
+        &self.index.parts
     }
 
     /// The state the file holds. It is known without reading a part.
@@ -197,442 +262,100 @@ impl File {
         self.head.described
     }
 
-    /// The block that holds a node which is not read yet.
-    pub fn part_of(&self, source: &Source, id: Id) -> Option<usize> {
-        source.unread.block_of(id).map(|block| block as usize)
-    }
-
-    /// Reads one block into the source. One that is read already is left as it is.
-    pub fn read_part(&self, source: &mut Source, block: usize) -> Result<(), Lost> {
-        if source.unread.blocks.get(block) != Some(&true) || self.entries[block].part.is_none() {
-            return Ok(());
-        }
-        let bytes = self.store.read(&self.entries[block].place)?;
-        self.put(source, block, &block::Nodes::read(&bytes).map_err(|why| Lost::Damaged(why.0))?)
-    }
-
-    fn put(&self, source: &mut Source, block: usize, nodes: &block::Nodes) -> Result<(), Lost> {
-        let entry = &self.entries[block];
-        let Some(part) = &entry.part else {
-            return Ok(());
-        };
-        if nodes.parent != part.parent || nodes.ids.len() as u64 != part.nodes || nodes.ids[0] != part.tops[0].id {
-            return Err(Lost::Damaged(format!("block {block} holds other parts than the index says")));
-        }
-        let piece = |hash: Hash, length: u64| {
-            let place = self.pieces.get(&hash).filter(|place| place.length == length)?;
-            Some(Piece::in_file(self.store.clone(), *place))
-        };
-        nodes.put(source, &part.runs, &piece).map_err(|why| Lost::Damaged(why.0))?;
-        source.unread.blocks[block] = false;
-        Ok(())
-    }
-
-    /// Reads every part that is not read yet, and answers the blocks it could not read. The parts in those stay unread.
-    pub fn read_all(&mut self, source: &mut Source) -> Vec<(usize, Lost)> {
-        let nodes = self.entries.iter().filter_map(|entry| entry.part.as_ref()).map(|part| part.nodes as usize).sum();
-        if source.unread.blocks.iter().all(|&unread| unread) {
-            source.expect(nodes, 0);
-        }
-        let left: Vec<usize> = (0..source.unread.blocks.len()).filter(|&block| source.unread.blocks[block]).collect();
-        let mut lost = Vec::new();
-        for some in left.chunks(AT_ONCE) {
-            let bytes = beside::each(some, |&block| self.store.read(&self.entries[block].place));
-            let nodes = beside::each(&bytes, |bytes| match bytes {
-                Ok(bytes) => block::Nodes::read(bytes).map_err(|why| Lost::Damaged(why.0)),
-                Err(lost) => Err(lost.clone()),
-            });
-            for (&block, nodes) in some.iter().zip(nodes) {
-                if let Err(why) = nodes.and_then(|nodes| self.put(source, block, &nodes)) {
-                    lost.push((block, why));
-                }
-            }
-        }
-        lost
+    /// Every block that this copy holds and a new head may name, by its hash.
+    fn held(&self) -> HashMap<Hash, Place> {
+        let parts = self.index.parts.iter().map(|part| &part.place);
+        let others = self.head.others.iter().map(|(_, place)| place);
+        let all = parts.chain(self.index.pieces.values()).chain(&self.head.pages).chain(others).chain([&self.head.kinds]);
+        all.filter(|place| place.is_held()).map(|place| (place.hash, *place)).collect()
     }
 
     /// Writes what changed since the file was opened or saved, after everything that is in it. Answers how many bytes it added,
     /// which is none when the source is as the file has it.
+    ///
+    /// A part of the source that is not read stays as it is in the file. One beside a change may have to be read, where the
+    /// source is cut in other places than it was.
     pub fn save(&mut self, source: &mut Source, how: How) -> Result<u64, Failed> {
-        if let Some((_, lost)) = self.read_all(source).into_iter().next() {
-            return Err(lost.into());
-        }
-        // Every part is here, and the blocks are numbered anew.
-        source.unread = Unread::default();
-        match (self.path.clone(), &*self.store) {
+        let cut = self.cut(source)?;
+        let read = &*source;
+        let added = self.append(how, |file, out| {
+            let mut made = write_to(read, &cut, how, out, Some(file))?;
+            made.head.others = file.head.others.iter().copied().filter(|&(what, _)| what != FOREIGN).collect();
+            if !file.foreign.is_empty() {
+                made.head.others.push((FOREIGN, write::place(out, &file.held(), &write_foreign(&file.foreign))?));
+            }
+            Ok((made, read.kinds.clone()))
+        })?;
+        (self.saved, self.clock) = (source.tag.number(), source.clock);
+        renumber(source, &self.index);
+        Ok(added)
+    }
+
+    /// Adds blocks at the end of the file and a head that names them, which is the newest from then on. Answers how many bytes it
+    /// added, and adds none when the head would say what the last one does.
+    fn append(&mut self, how: How, make: impl FnOnce(&File, &mut Out) -> Result<(Made, Kinds), Failed>) -> Result<u64, Failed> {
+        let finish = |file: &File, to: &mut dyn Write, start: u64| -> Result<(Made, Kinds, Option<Slot>, u64), Failed> {
+            let mut out = Out { to, at: start, compression: how.compression };
+            let (made, kinds) = make(file, &mut out)?;
+            let head = made.head.write();
+            let slot = if head == file.head.write() { None } else { Some(out.head(&head, file.slot.generation + 1)?) };
+            let added = if slot.is_some() { out.at - start } else { 0 };
+            Ok((made, kinds, slot, added))
+        };
+        let (made, kinds, slot, added, store);
+        match (&self.path, &*self.index.store) {
             (Some(path), _) => {
-                let mut to = std::fs::OpenOptions::new().write(true).open(&path)?;
+                let mut to = std::fs::OpenOptions::new().write(true).open(path)?;
                 let start = to.seek(SeekFrom::End(0))?;
-                let (slot, saved) = self.append(source, how, &mut to, start)?;
+                (made, kinds, slot, added) = finish(self, &mut to, start)?;
                 if let Some(slot) = slot {
                     to.sync_data()?;
                     to.seek(SeekFrom::Start(Slot::place(slot.generation)))?;
                     to.write_all(&slot.write())?;
                     to.sync_data()?;
                 }
-                Ok(saved)
+                store = self.index.store.clone();
             }
             (None, Store::Memory(bytes)) => {
                 let mut bytes = bytes.clone();
                 let start = bytes.len() as u64;
-                let (slot, saved) = self.append(source, how, &mut bytes, start)?;
+                (made, kinds, slot, added) = finish(self, &mut bytes, start)?;
                 if let Some(slot) = slot {
                     let at = Slot::place(slot.generation) as usize;
                     bytes[at..at + 64].copy_from_slice(&slot.write());
-                    self.store = Arc::new(Store::Memory(bytes));
                 }
-                Ok(saved)
+                store = Arc::new(Store::Memory(bytes));
             }
-            (None, Store::Disk(_)) => Err(Failed::System("the file has no path to save it at".into())),
+            (None, Store::Disk(_)) => return Err(Failed::System("the file has no path to save it at".into())),
         }
-    }
-
-    fn append(&mut self, source: &Source, how: How, to: &mut dyn Write, start: u64) -> Result<(Option<Slot>, u64), Failed> {
-        let mut out = Out { to, at: start, compression: how.compression };
-        let made = write_to(source, how, &mut out, Some(self))?;
-        (self.saved, self.clock) = (source.tag.number(), source.clock);
-        let head = made.head.write();
-        if head == self.head.write() {
-            return Ok((None, 0));
+        // The numbers of kinds are those of the source that was saved, also where the file has nothing new.
+        (self.head, self.kinds, self.index) = (made.head, kinds, Index::new(store, made.parts));
+        if let Some(slot) = slot {
+            (self.slot, self.fell_back) = (slot, false);
         }
-        let offset = out.raw(&head)?;
-        let generation = self.slot.generation + 1;
-        let slot = Slot { generation, offset, length: head.len() as u64, hash: Hash::of(&head) };
-        (self.slot, self.head, self.entries, self.pieces) = (slot, made.head, made.entries, made.pieces);
-        Ok((Some(slot), out.at - start))
+        Ok(added)
     }
 
     /// How many bytes of the file nothing uses, since saves wrote other blocks in their place. A file written whole has none.
     pub fn dead(&self) -> Result<u64, Failed> {
-        let used: u64 = self
-            .entries
-            .iter()
-            .map(|entry| &entry.place)
-            .chain(&self.head.pages)
-            .chain(self.head.others.iter().map(|(_, place)| place))
-            .chain([&self.head.kinds])
-            .filter(|place| place.is_held())
-            .map(Place::takes)
-            .sum();
-        Ok(self.store.length()?.saturating_sub(used + self.slot.length + index::HEADER as u64))
+        let used: u64 = self.held().values().map(Place::takes).sum();
+        Ok(self.index.store.length()?.saturating_sub(used + self.slot.length + index::HEADER as u64))
     }
 
     /// The bytes of the file, when it is in memory.
     pub fn bytes(&self) -> Option<&[u8]> {
-        match &*self.store {
+        match &*self.index.store {
             Store::Memory(bytes) => Some(bytes),
             Store::Disk(_) => None,
         }
     }
 }
 
-/// How many blocks are held in memory while they are read or written side by side.
-const AT_ONCE: usize = 2048;
-
-/// A source that has each part of a file as one that is not read yet.
-fn stand_ins(head: &Head, kinds: Kinds, entries: &[Entry]) -> Result<Source, Failed> {
-    let damaged = |why: String| Failed::Lost(Lost::Damaged(why));
-    let mut source = Source::new(head.source);
-    (source.kinds, source.next) = (kinds, head.next);
-    let mut runs = Vec::new();
-    // The children of each open node, as its blocks come.
-    let mut under: HashMap<u32, Vec<u32>> = HashMap::new();
-    for (block, entry) in entries.iter().enumerate() {
-        let Some(part) = &entry.part else { continue };
-        runs.extend(part.runs.iter().map(|&(start, end)| (start, end, block as u32)));
-        let parent = source.row(part.parent);
-        let first = source.ids.is_empty();
-        let right =
-            if first { part.parent.is_none() && part.tops.len() == 1 && part.tops[0].id == head.root } else { parent != NO_ROW };
-        if !right {
-            return Err(damaged(format!("block {block} lies under {}, which no block before it holds", part.parent)));
-        }
-        for top in &part.tops {
-            if source.held(top.id) != Held::Gone || top.id.number() >= head.next {
-                return Err(damaged(format!("the index has {} twice, or past the next id", top.id)));
-            }
-            let row = source.stand_in(top.id, top.kind, parent, top.label.as_deref(), top.weight)?;
-            if parent != NO_ROW {
-                under.entry(parent).or_default().push(row);
-            }
-        }
-    }
-    if source.ids.is_empty() != head.root.is_none() {
-        return Err(damaged(format!("the root is {} and no block holds it", head.root)));
-    }
-    for (parent, children) in under {
-        source.set_children(parent, &children)?;
-    }
-    runs.sort_unstable();
-    if let Some(two) = runs.windows(2).find(|two| two[0].1 > two[1].0) {
-        return Err(damaged(format!("blocks {} and {} both say they hold n{}", two[0].2, two[1].2, two[1].0)));
-    }
-    source.root = head.root;
-    let tops = std::mem::take(&mut source.unread.tops);
-    source.unread = Unread { runs, blocks: entries.iter().map(|entry| entry.part.is_some()).collect(), tops };
-    Ok(source)
-}
-
-/// Bytes on their way to a file, and where the next ones will lie.
-struct Out<'a> {
-    to: &'a mut dyn Write,
-    at: u64,
-    compression: u8,
-}
-
-impl Out<'_> {
-    fn raw(&mut self, bytes: &[u8]) -> Result<u64, Failed> {
-        self.to.write_all(bytes)?;
-        self.at += bytes.len() as u64;
-        Ok(self.at - bytes.len() as u64)
-    }
-
-    fn block(&mut self, bytes: &[u8], hash: Hash) -> Result<Place, Failed> {
-        self.packed(bytes, pack(bytes, self.compression).as_deref(), hash)
-    }
-
-    fn packed(&mut self, bytes: &[u8], packed: Option<&[u8]>, hash: Hash) -> Result<Place, Failed> {
-        let length = bytes.len() as u64;
-        if length > store::LONGEST {
-            return Err(Refused("one block would be longer than a gigabyte".into()).into());
-        }
-        let stored = packed.map_or(0, |packed| packed.len() as u64);
-        Ok(Place { offset: self.raw(packed.unwrap_or(bytes))?, length, stored, hash })
-    }
-}
-
-/// The bytes compressed, when that makes them fewer.
-fn pack(bytes: &[u8], level: u8) -> Option<Vec<u8>> {
-    (level > 0 && bytes.len() > 64).then(|| deflate(bytes, level)).filter(|packed| packed.len() < bytes.len())
-}
-
-struct Made {
-    head: Head,
-    entries: Vec<Entry>,
-    pieces: HashMap<Hash, Place>,
-}
-
-/// Writes every block that `old` does not hold already, and answers what the new head says. The head itself is the caller's to
-/// write, once it knows whether anything else was.
-fn write_to(source: &Source, how: How, out: &mut Out, old: Option<&File>) -> Result<Made, Failed> {
-    let cut = cut::cut(source);
-    let block_of = blocks_of(source, &cut);
-    let mut runs = runs(source, &block_of, cut.groups.len());
-    let mut pieces_in = pieces_in(source, &cut, &block_of);
-
-    // What the file holds already: a block by its first part, and anything by its hash.
-    let mut by_lead: HashMap<u64, &Entry> = HashMap::new();
-    let mut held: HashMap<Hash, Place> = HashMap::new();
-    if let Some(old) = old {
-        for entry in &old.entries {
-            if let Some(part) = &entry.part {
-                by_lead.insert(part.tops[0].id.number(), entry);
-            }
-        }
-        let places = old.entries.iter().map(|entry| &entry.place).chain(&old.head.pages).chain([&old.head.kinds]);
-        held.extend(places.filter(|place| place.is_held()).map(|place| (place.hash, *place)));
-    }
-
-    // A block is as it was when it has the same parts in the same place and nothing in them changed.
-    let ours = old.filter(|old| old.saved == source.tag.number());
-    let same = |group: &cut::Group| -> Option<&Entry> {
-        let old = ours?;
-        let entry = *by_lead.get(&source.ids[group.tops[0] as usize].number())?;
-        let part = entry.part.as_ref()?;
-        let same = entry.place.is_held()
-            && part.parent == source.id_at(group.parent)
-            && part.tops.iter().map(|top| top.id).eq(group.tops.iter().map(|&row| source.ids[row as usize]))
-            && group.tops.iter().all(|&row| source.changed[row as usize] <= old.clock);
-        same.then_some(entry)
-    };
-    let top = |&row: &u32| {
-        let id = source.ids[row as usize];
-        let label = source.label(id).filter(|label| label.len() <= index::LABEL).map(Into::into);
-        Top { id, kind: source.rows[row as usize].kind, weight: cut.weight[row as usize], label }
-    };
-    let mut entries: Vec<Entry> = Vec::new();
-    let mut pieces: HashMap<Hash, Place> = HashMap::new();
-    for (some, groups) in cut.groups.chunks(AT_ONCE).enumerate() {
-        let fresh: Vec<&cut::Group> = groups.iter().filter(|group| same(group).is_none()).collect();
-        let made = beside::each_with(&fresh, block::Encoder::default, |encoder, group| {
-            let written = encoder.write(source, &cut, group);
-            let (hash, packed) = (Hash::of(&written.bytes), pack(&written.bytes, how.compression));
-            (written, hash, packed)
-        });
-        let mut made = made.into_iter();
-        for (at, group) in groups.iter().enumerate() {
-            let at = some * AT_ONCE + at;
-            let tops: Vec<Top> = group.tops.iter().map(top).collect();
-            let runs = std::mem::take(&mut runs[at]);
-            let (place, part) = match same(group) {
-                Some(entry) => (entry.place, Part { tops, runs, ..entry.part.clone().unwrap() }),
-                None => {
-                    let (written, hash, packed) = made.next().unwrap();
-                    let place = match held.get(&hash) {
-                        Some(place) => *place,
-                        None => out.packed(&written.bytes, packed.as_deref(), hash)?,
-                    };
-                    held.insert(hash, place);
-                    let (mut kinds, mut relations) = (written.kinds, written.relations);
-                    kinds.sort_unstable();
-                    relations.sort_unstable();
-                    (place, Part { parent: source.id_at(group.parent), tops, nodes: written.nodes, kinds, relations, runs })
-                }
-            };
-            entries.push(Entry { place, part: Some(part) });
-            for piece in std::mem::take(&mut pieces_in[at]) {
-                let hash = piece.hash();
-                if pieces.contains_key(&hash) {
-                    continue;
-                }
-                let place = match held.get(&hash) {
-                    Some(place) => *place,
-                    None => out.block(&piece.bytes()?, hash)?,
-                };
-                pieces.insert(hash, place);
-                entries.push(Entry { place, part: None });
-            }
-        }
-    }
-
-    let named = Named::by(&entries, &source.kinds);
-    let kinds = index::write_kinds_as(&source.kinds, &named, how.described);
-    let place = |out: &mut Out, bytes: &[u8]| -> Result<Place, Failed> {
-        let hash = Hash::of(bytes);
-        match held.get(&hash) {
-            Some(place) => Ok(*place),
-            None => out.block(bytes, hash),
-        }
-    };
-    let kinds = place(out, &kinds)?;
-    let mut pages = Vec::new();
-    for page in index::write_pages(&entries, &named) {
-        pages.push(place(out, &page)?);
-    }
-    let head = Head {
-        source: source.id,
-        root: source.root,
-        next: source.next,
-        described: how.described,
-        state: state_of(source, &named, &entries),
-        kinds,
-        pages,
-        others: old.map(|old| old.head.others.clone()).unwrap_or_default(),
-    };
-    Ok(Made { head, entries, pieces })
-}
-
-/// The block each row lies in.
-fn blocks_of(source: &Source, cut: &Cut) -> Vec<u32> {
-    let mut block_of = vec![NO_ROW; source.rows.len()];
-    for (at, group) in cut.groups.iter().enumerate() {
-        for &top in &group.tops {
-            cut.in_block(top).iter().for_each(|&row| block_of[row as usize] = at as u32);
-        }
-    }
-    block_of
-}
-
-/// The runs of ids in each block.
-fn runs(source: &Source, block_of: &[u32], blocks: usize) -> Vec<Vec<(u64, u64)>> {
-    let mut runs: Vec<Vec<(u64, u64)>> = vec![Vec::new(); blocks];
-    let mut last = NO_ROW;
-    for (id, row) in source.rows_by_id() {
-        let block = block_of[row as usize];
-        match runs[block as usize].last_mut() {
-            Some(run) if block == last => run.1 = id + 1,
-            _ => runs[block as usize].push((id, id + 1)),
-        }
-        last = block;
-    }
-    runs
-}
-
-/// The pieces of the large payloads in each block, in the order of its nodes.
-fn pieces_in(source: &Source, cut: &Cut, block_of: &[u32]) -> Vec<Vec<Piece>> {
-    let mut pieces = vec![Vec::new(); cut.groups.len()];
-    if source.has_large() {
-        for &row in &cut.order {
-            if let Payload::Large(large) = source.payload_at(row) {
-                pieces[block_of[row as usize] as usize].extend_from_slice(large.pieces());
-            }
-        }
-    }
-    pieces
-}
-
-/// The hash that names one exact state of a source, from its index alone (`FORMAT.md`, "What a state's hash is").
-fn state_of(source: &Source, named: &Named, entries: &[Entry]) -> Hash {
-    let mut w = crate::bytes::Writer::new();
-    w.raw(b"supersource state 1");
-    w.raw(&source.id.0);
-    w.svar(source.root.as_signed());
-    entries.iter().filter(|entry| entry.part.is_some()).for_each(|entry| w.raw(&entry.place.hash.0));
-    for mut list in [named.kinds(&source.kinds).collect::<Vec<_>>(), named.relations(&source.kinds).collect()] {
-        list.sort_unstable_by_key(|about| about.name);
-        for about in list {
-            w.raw(&about.name.library.0);
-            w.u64(about.name.number);
-            w.raw(&source.kinds.layout(about).0);
-        }
-    }
-    Hash::of(&w.bytes)
-}
-
-/// The state a source is in.
-pub fn state(source: &Source) -> Result<Hash, Failed> {
-    let mut out = Out { to: &mut std::io::sink(), at: index::HEADER as u64, compression: 0 };
-    Ok(write_to(source, How::default(), &mut out, None)?.head.state)
-}
-
-/// A source as the bytes of a file, written whole.
-pub fn write(source: &Source, how: How) -> Result<Vec<u8>, Failed> {
-    let mut bytes = index::header().to_vec();
-    let slot = write_whole(source, how, &mut bytes)?;
-    let at = Slot::place(slot.generation) as usize;
-    bytes[at..at + 64].copy_from_slice(&slot.write());
-    Ok(bytes)
-}
-
-fn write_whole(source: &Source, how: How, to: &mut dyn Write) -> Result<Slot, Failed> {
-    if source.is_partly_read() {
-        return Err(Refused("parts of the source are not read yet".into()).into());
-    }
-    let mut out = Out { to, at: index::HEADER as u64, compression: how.compression };
-    let head = write_to(source, how, &mut out, None)?.head.write();
-    let offset = out.raw(&head)?;
-    Ok(Slot { generation: 1, offset, length: head.len() as u64, hash: Hash::of(&head) })
-}
-
-/// Writes a source whole to a file, in the place of one that is there. The new bytes are on the disk before they take its place,
-/// so a write that is cut short leaves the file that was. Answers the file, to save the source's later changes to.
-pub fn create(path: impl AsRef<Path>, source: &Source, how: How) -> Result<File, Failed> {
-    let path = path.as_ref();
-    let mut beside = path.as_os_str().to_os_string();
-    beside.push(".writing");
-    let made = (|| -> Result<(), Failed> {
-        let mut to = std::io::BufWriter::with_capacity(1 << 18, std::fs::File::create(&beside)?);
-        to.write_all(&index::header())?;
-        let slot = write_whole(source, how, &mut to)?;
-        let mut to = to.into_inner().map_err(|why| why.into_error())?;
-        to.seek(SeekFrom::Start(Slot::place(slot.generation)))?;
-        to.write_all(&slot.write())?;
-        to.sync_all()?;
-        drop(to);
-        Ok(std::fs::rename(&beside, path)?)
-    })();
-    if let Err(why) = made {
-        let _ = std::fs::remove_file(&beside);
-        return Err(why);
-    }
-    let (mut file, _) = File::open(path)?;
-    (file.saved, file.clock) = (source.tag.number(), source.clock);
-    Ok(file)
-}
-
 #[cfg(test)]
 mod tests {
+    use super::parts::Index;
     use super::*;
+    use crate::Id;
     use crate::SourceId;
     use crate::chance::Chance;
     use crate::kinds::shape::{Case, Choice, Field, Number, Record, Shape, Type};
@@ -714,25 +437,27 @@ mod tests {
         let source = made(&mut chance, 4_000);
         let bytes = write(&source, How::default()).unwrap();
         let (whole, _) = File::from_bytes(bytes.clone()).unwrap();
-        let parts: Vec<usize> = (0..whole.entries.len()).filter(|&block| whole.entries[block].part.is_some()).collect();
+        let parts = whole.parts();
         assert!(parts.len() > 3);
         let mut taken = 0;
         for turn in 0..400 {
-            let block = parts[turn % parts.len()];
-            let raw = whole.store.read(&whole.entries[block].place).unwrap();
+            let at = turn % parts.len();
+            let raw = whole.index.store.read(&parts[at].place).unwrap();
             let bad = changed(&mut chance, &raw);
-            let (mut file, mut read) = File::from_bytes([&bytes[..], &bad].concat()).unwrap();
-            file.entries[block].place =
-                Place { offset: bytes.len() as u64, length: bad.len() as u64, stored: 0, hash: Hash::of(&bad) };
-            if file.read_part(&mut read, block).is_err() {
+            let (file, _) = File::from_bytes([&bytes[..], &bad].concat()).unwrap();
+            let mut changed = file.index.parts.clone();
+            changed[at].place = Place { offset: bytes.len() as u64, length: bad.len() as u64, stored: 0, hash: Hash::of(&bad) };
+            let index = Index::new(file.index.store.clone(), changed);
+            let mut read = stand_ins(&file.head, file.kinds.clone(), &index).unwrap();
+            if read.read_part(at).is_err() {
                 continue;
             }
             taken += 1;
-            assert!(file.read_all(&mut read).is_empty());
+            assert!(read.read_all().is_empty());
             let again = write(&read, How::default()).unwrap();
             let (again, _) = File::from_bytes(again).unwrap();
-            let tops = |entry: &Entry| entry.part.as_ref().unwrap().tops.iter().map(|top| top.id).collect::<Vec<_>>();
-            let same = again.entries.iter().find(|entry| entry.part.is_some() && tops(entry) == tops(&whole.entries[block]));
+            let tops = |part: &Part| part.tops.iter().map(|top| top.id).collect::<Vec<_>>();
+            let same = again.parts().iter().find(|part| tops(part) == tops(&parts[at]));
             assert_eq!(same.unwrap().place.hash, Hash::of(&bad), "turn {turn}");
         }
         assert!(taken > 30, "{taken} of the changes were of a payload or a reference, which make another right block");
@@ -744,17 +469,17 @@ mod tests {
         let source = made(&mut chance, 3_000);
         let bytes = write(&source, How::default()).unwrap();
         let (file, read) = File::from_bytes(bytes).unwrap();
-        let (head, kinds) = (file.head.write(), file.store.read(&file.head.kinds).unwrap());
-        let page = file.store.read(&file.head.pages[0]).unwrap();
+        let (head, kinds) = (file.head.write(), file.index.store.read(&file.head.kinds).unwrap());
+        let page = file.index.store.read(&file.head.pages[0]).unwrap();
         for _ in 0..4_000 {
             let bad = changed(&mut chance, &head);
             if let Ok(head) = Head::read(&bad) {
                 assert!(head.write() == bad);
             }
             let _ = index::read_kinds(&changed(&mut chance, &kinds));
-            let (bad, mut entries) = (changed(&mut chance, &page), Vec::new());
-            if index::read_page(&bad, &read.kinds, &mut entries).is_ok() {
-                let _ = stand_ins(&file.head, read.kinds.clone(), &entries);
+            let (bad, mut parts) = (changed(&mut chance, &page), Vec::new());
+            if index::read_page(&bad, &read.kinds, &mut parts).is_ok() {
+                let _ = stand_ins(&file.head, read.kinds.clone(), &Index::new(file.index.store.clone(), parts));
             }
         }
     }
@@ -767,8 +492,8 @@ mod tests {
             last = source.add_last(last, Kind(0), b"one").unwrap();
         }
         let bytes = write(&source, How::default()).unwrap();
-        let (mut file, mut back) = File::from_bytes(bytes).unwrap();
-        assert!(file.read_all(&mut back).is_empty());
+        let (file, mut back) = File::from_bytes(bytes).unwrap();
+        assert!(back.read_all().is_empty());
         assert_eq!((back.len(), state(&back).unwrap()), (40_001, file.state()));
         back.delete(Id(1)).unwrap();
         assert_eq!(back.len(), 1);

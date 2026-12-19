@@ -2,16 +2,16 @@
 
 mod common;
 
-use common::*;
-use supersource::file::{self, Described, File, How};
+use common::{BYTES, ByHand, Chance, PLACE, TAG, edit, empty, is_small, made, same};
+use supersource::file::{self, Described, File, Foreign, How, Keep, Place};
 use supersource::source::{Held, Lost};
-use supersource::{Id, Source};
+use supersource::{Hash, Id, Source};
 
 const PLAIN: How = How { described: Described::Shapes, compression: 0 };
 
 fn read(bytes: &[u8]) -> Source {
-    let (mut file, mut source) = File::from_bytes(bytes.to_vec()).unwrap();
-    assert!(file.read_all(&mut source).is_empty());
+    let (file, mut source) = File::from_bytes(bytes.to_vec()).unwrap();
+    assert!(source.read_all().is_empty());
     assert_eq!(file::state(&source).unwrap(), file.state());
     source
 }
@@ -57,7 +57,7 @@ fn a_save_adds_what_changed_and_the_file_is_as_one_written_whole() {
         let (first, mut hand) = made(4_000, &mut chance);
         let (mut file, mut source) = File::from_bytes(file::write(&first, PLAIN).unwrap()).unwrap();
         for round in 0..8 {
-            file.read_all(&mut source);
+            source.read_all();
             edit(&mut source, &mut hand, &mut chance, if round % 2 == 0 { 3 } else { 400 });
             if round == 5 {
                 source.tidy().unwrap();
@@ -70,7 +70,7 @@ fn a_save_adds_what_changed_and_the_file_is_as_one_written_whole() {
             same(&back, &hand);
             // Every block a whole write would make is here, and no other is used.
             let whole = File::from_bytes(file::write(&back, PLAIN).unwrap()).unwrap().0;
-            let hashes = |file: &File| file.index().iter().map(|entry| entry.place.hash).collect::<Vec<_>>();
+            let hashes = |file: &File| file.parts().iter().map(|part| part.place.hash).collect::<Vec<_>>();
             assert_eq!(hashes(&file), hashes(&whole));
         }
         assert!(file.dead().unwrap() > 0);
@@ -83,7 +83,7 @@ fn one_change_writes_a_small_part_of_a_large_source() {
     let (source, _) = made(30_000, &mut chance);
     let bytes = file::write(&source, PLAIN).unwrap();
     let (mut file, mut source) = File::from_bytes(bytes.clone()).unwrap();
-    file.read_all(&mut source);
+    source.read_all();
     let id = source.of_kind(PLACE).nth(200).unwrap();
     source.set_payload(id, &[7; 12]).unwrap();
     let added = file.save(&mut source, PLAIN).unwrap();
@@ -96,7 +96,7 @@ fn a_save_cut_short_leaves_the_file_as_it_was() {
     let (first, before) = made(600, &mut chance);
     let old = file::write(&first, PLAIN).unwrap();
     let (mut file, mut source) = File::from_bytes(old.clone()).unwrap();
-    file.read_all(&mut source);
+    source.read_all();
     let mut after = before.clone();
     edit(&mut source, &mut after, &mut chance, 60);
     file.save(&mut source, PLAIN).unwrap();
@@ -113,8 +113,8 @@ fn a_save_cut_short_leaves_the_file_as_it_was() {
     for count in 0..=64 {
         let mut torn = new.clone();
         torn[16 + count..80].copy_from_slice(&old[16 + count..80]);
-        let (mut file, mut source) = File::from_bytes(torn).unwrap();
-        assert!(file.read_all(&mut source).is_empty());
+        let (_, mut source) = File::from_bytes(torn).unwrap();
+        assert!(source.read_all().is_empty());
         same(&source, if count == 64 { &after } else { &before });
     }
     // The new head is named and what it names is not all there.
@@ -131,17 +131,15 @@ fn a_damaged_part_is_named_and_the_others_are_read() {
     for compression in [0, 3] {
         let bytes = file::write(&source, How { compression, ..PLAIN }).unwrap();
         let (whole, _) = File::from_bytes(bytes.clone()).unwrap();
-        for (block, entry) in whole.index().iter().enumerate().filter(|(_, entry)| entry.part.is_some()) {
+        for (at, part) in whole.parts().iter().enumerate() {
             let mut bad = bytes.clone();
-            bad[(entry.place.offset + chance.up_to(entry.place.takes())) as usize] ^= 0x10;
-            let (mut file, mut source) = File::from_bytes(bad).unwrap();
-            let lost = file.read_all(&mut source);
-            assert!(matches!(&lost[..], [(at, Lost::Damaged(_))] if *at == block), "{lost:?}");
-            let part = entry.part.as_ref().unwrap();
+            bad[(part.place.offset + chance.up_to(part.place.takes())) as usize] ^= 0x10;
+            let (_, mut source) = File::from_bytes(bad).unwrap();
+            let lost = source.read_all();
+            assert!(matches!(&lost[..], [(damaged, Lost::Damaged(_))] if *damaged == at), "{lost:?}");
             let missing = part.nodes as usize - part.tops.len();
             assert_eq!(source.len(), hand.0.len() - missing);
             assert!(part.tops.iter().all(|top| source.held(top.id) == Held::NotRead));
-            assert!(file.save(&mut source, PLAIN).is_err());
         }
     }
 }
@@ -153,12 +151,9 @@ fn a_part_is_read_alone_and_what_it_points_at_is_not_gone() {
     let (file, mut source) = File::from_bytes(file::write(&first, PLAIN).unwrap()).unwrap();
     // Nothing is read, and the source knows what it holds.
     assert_eq!(source.held(source.root()), Held::NotRead);
-    let blocks = file.index().len();
-    let mut read = 0;
-    while read < blocks {
-        let block = chance.up_to(blocks as u64) as usize;
-        file.read_part(&mut source, block).unwrap();
-        read += 1;
+    let parts = file.parts().len();
+    for _ in 0..parts {
+        source.read_part(chance.up_to(parts as u64) as usize).unwrap();
         for _ in 0..200 {
             let id = Id::new(chance.up_to(first.next_id()));
             match source.held(id) {
@@ -168,10 +163,8 @@ fn a_part_is_read_alone_and_what_it_points_at_is_not_gone() {
                     assert_eq!(source.payload(id).to_vec().unwrap(), node.payload);
                 }
                 Held::NotRead => {
-                    if let Some(block) = file.part_of(&source, id)
-                        && hand.0.contains_key(&id)
-                    {
-                        file.read_part(&mut source, block).unwrap();
+                    if hand.0.contains_key(&id) {
+                        assert!(source.read_node(id).unwrap());
                         assert_eq!(source.held(id), Held::Here);
                     }
                 }
@@ -199,7 +192,7 @@ fn one_large_payload_in_two_places_is_stored_once() {
 
     // A pixel changed in it writes the piece it lies in.
     let (mut file, mut source) = File::from_bytes(bytes).unwrap();
-    file.read_all(&mut source);
+    source.read_all();
     assert!(!is_small(source.payload(one)));
     source.splice(one, 2_500_000, 4, &[1, 2, 3, 4]).unwrap();
     let added = file.save(&mut source, PLAIN).unwrap();
@@ -216,7 +209,7 @@ fn one_large_payload_in_two_places_is_stored_once() {
 fn a_copy_of_a_source_is_not_taken_for_the_one_the_file_was_read_into() {
     let (first, _) = made(500, &mut Chance::new(12));
     let (mut file, mut source) = File::from_bytes(file::write(&first, PLAIN).unwrap()).unwrap();
-    file.read_all(&mut source);
+    source.read_all();
     let mut copy = source.clone();
     let mut hand = ByHand::of(&copy);
     edit(&mut source, &mut ByHand::of(&first), &mut Chance::new(1), 20);
@@ -262,11 +255,167 @@ fn bytes_by_chance_are_refused_and_never_stop_the_program() {
                 _ => bytes[at] ^= 1 << chance.up_to(8),
             }
         }
-        if let Ok((mut file, mut source)) = File::from_bytes(bytes) {
-            file.read_all(&mut source);
+        if let Ok((_, mut source)) = File::from_bytes(bytes) {
+            source.read_all();
         }
     }
     for bytes in [&[][..], b"SSSRC", &plain[..100], &[0; 300]] {
         assert!(File::from_bytes(bytes.to_vec()).is_err());
     }
+}
+
+/// Everything in a file, read on its own.
+fn whole(file: &File) -> Source {
+    let mut source = file.source().unwrap();
+    assert!(source.read_all().is_empty());
+    assert_eq!(file::state(&source).unwrap(), file.state());
+    source
+}
+
+#[test]
+fn a_save_leaves_the_parts_nobody_read_as_they_are() {
+    for start in 0..6 {
+        let mut chance = Chance::new(start + 30);
+        let (first, mut hand) = made(6_000, &mut chance);
+        let (mut file, mut source) = File::from_bytes(file::write(&first, PLAIN).unwrap()).unwrap();
+        let stale = source.clone();
+        let before = hand.clone();
+        for _ in 0..6 {
+            // Nodes here and there change, each with the part it lies in read and no other.
+            for _ in 0..3 {
+                let id = Id::new(chance.up_to(source.next_id()));
+                if !source.read_node(id).unwrap() {
+                    continue;
+                }
+                let name = chance.bytes(8);
+                let new = source.add(id, 0, TAG, &name).unwrap();
+                source.connect(new, 0, supersource::Relation(0), id, &[]).unwrap();
+                let wide = hand.0.get_mut(&id).unwrap();
+                wide.children.insert(0, new);
+                let links = vec![(0, id, Vec::new())];
+                hand.0.insert(new, common::Node { parent: id, kind: TAG.0, payload: name, children: Vec::new(), links });
+                // One that goes takes its run of ids with it, between those of parts that are not read.
+                let leaf = source.children(id).find(|&child| child != new && source.children(child).len() == 0);
+                if let Some(leaf) = leaf.filter(|&leaf| source.held(leaf) == Held::Here) {
+                    source.delete(leaf).unwrap();
+                    hand.delete(leaf);
+                }
+            }
+            let unread = source.unread_parts().count();
+            file.save(&mut source, PLAIN).unwrap();
+            assert!(source.unread_parts().count() + 12 > unread && unread > 0);
+            let back = whole(&file);
+            same(&back, &hand);
+            // It is the file a source read whole would be saved as.
+            let (again, _) = File::from_bytes(file::write(&back, PLAIN).unwrap()).unwrap();
+            assert_eq!(again.state(), file.state());
+            let runs = |file: &File| file.parts().iter().map(|part| part.runs.clone()).collect::<Vec<_>>();
+            assert_eq!(runs(&again), runs(&file));
+            for _ in 0..40 {
+                let id = Id::new(chance.up_to(source.next_id()));
+                assert_eq!(source.held(id) != Held::Gone, hand.0.contains_key(&id) || source.part_of(id).is_some(), "{id}");
+            }
+        }
+        // A copy made before the saves reads what was there then.
+        let mut stale = stale;
+        assert!(stale.read_all().is_empty());
+        same(&stale, &before);
+        assert!(source.read_all().is_empty());
+        same(&source, &hand);
+    }
+}
+
+#[test]
+fn a_copy_holds_some_of_the_parts_and_gets_the_others() {
+    let mut chance = Chance::new(40);
+    let (first, hand) = made(5_000, &mut chance);
+    let bytes = file::write(&first, How { compression: 1, ..PLAIN }).unwrap();
+    let (mut theirs, mut their_source) = File::from_bytes(bytes).unwrap();
+
+    // The index alone says which state it is and what is where.
+    let bytes = theirs.copy_bytes(PLAIN, &|_| Keep::Index).unwrap();
+    assert!(bytes.len() * 5 < theirs.bytes().unwrap().len());
+    let (mut copy, mut source) = File::from_bytes(bytes).unwrap();
+    assert_eq!((copy.state(), copy.parts().len()), (theirs.state(), theirs.parts().len()));
+    let root = source.root();
+    assert_eq!(source.read_node(root), Err(Lost::NotHeld));
+    let give = |copy: &mut File, source: &mut Source, theirs: &File, some: &[Place]| {
+        let blocks: Vec<Vec<u8>> = some.iter().map(|place| theirs.block(place.hash).unwrap()).collect();
+        copy.add_blocks(source, &blocks, PLAIN).unwrap();
+    };
+    give(&mut copy, &mut source, &theirs, &[theirs.parts()[0].place]);
+    assert!(source.read_node(root).unwrap());
+    assert!(copy.add_blocks(&mut source, &[b"not one of them".to_vec()], PLAIN).is_err());
+
+    // A change is saved to the copy though most of it is elsewhere, and the one that holds the rest takes it.
+    source.connect(root, 0, supersource::Relation(0), root, b"new").unwrap();
+    copy.save(&mut source, PLAIN).unwrap();
+    let lacks = copy.missing().len();
+    assert!(lacks > theirs.parts().len() / 2);
+    theirs.take(&copy, PLAIN).unwrap();
+    assert_eq!((theirs.state(), theirs.missing().len()), (copy.state(), 0));
+    let mut wanted = hand.clone();
+    wanted.0.get_mut(&root).unwrap().links.insert(0, (0, root, b"new".to_vec()));
+    let read = whole(&theirs);
+    same(&read, &wanted);
+    let (_, opened) = File::from_bytes(theirs.bytes().unwrap().to_vec()).unwrap();
+    assert_eq!(opened.held(root), Held::NotRead);
+
+    // The copy gets what it lacks, some at a time.
+    while !copy.missing().is_empty() {
+        let some: Vec<Place> = copy.missing().into_iter().take(7).collect();
+        give(&mut copy, &mut source, &theirs, &some);
+    }
+    assert!(source.read_all().is_empty());
+    same(&source, &wanted);
+
+    // A part without its large payloads says how long they are.
+    let bytes = theirs.copy_bytes(PLAIN, &|_| Keep::Nodes).unwrap();
+    let (_, mut light) = File::from_bytes(bytes).unwrap();
+    assert!(light.read_all().is_empty());
+    let large = wanted.0.iter().find(|(_, node)| node.payload.len() > 70_000).unwrap();
+    assert_eq!(light.payload(*large.0).len(), large.1.payload.len() as u64);
+    assert_eq!(light.payload(*large.0).to_vec(), Err(Lost::NotHeld));
+    assert!(their_source.read_all().is_empty(), "a source opened before its file took another state reads what it was");
+}
+
+#[test]
+fn a_file_is_compacted_where_it_is_and_saved_to_after() {
+    let path = std::env::temp_dir().join(format!("supersource-compact-{}.ss", std::process::id()));
+    let mut chance = Chance::new(41);
+    let (mut source, mut hand) = made(2_000, &mut chance);
+    let mut file = file::create(&path, &source, PLAIN).unwrap();
+    edit(&mut source, &mut hand, &mut chance, 300);
+    file.save(&mut source, PLAIN).unwrap();
+    assert!(file.dead().unwrap() > 0);
+    file.compact(How { compression: 1, ..PLAIN }).unwrap();
+    assert_eq!(file.dead().unwrap(), 0);
+    assert_eq!(file.save(&mut source, PLAIN).unwrap(), 0);
+    let before = std::fs::metadata(&path).unwrap().len();
+    let root = source.root();
+    source.set_payload(root, b"after").unwrap();
+    hand.0.get_mut(&root).unwrap().payload = b"after".to_vec();
+    let added = file.save(&mut source, PLAIN).unwrap();
+    assert!(added < before / 4, "{added} of {before}");
+    same(&File::read(&path).unwrap().1, &hand);
+    drop(file);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn a_file_says_which_files_of_other_programs_hold_a_state_of_it() {
+    let (first, _) = made(100, &mut Chance::new(42));
+    let (mut file, mut source) = File::from_bytes(file::write(&first, PLAIN).unwrap()).unwrap();
+    let picture = Foreign { bytes: Hash::of(b"the picture"), locator: "art/lamp.png".into(), by: "pixels 3".into() };
+    file.foreign.push((file.state(), picture.clone()));
+    assert!(file.save(&mut source, PLAIN).unwrap() > 0);
+    assert_eq!(file.save(&mut source, PLAIN).unwrap(), 0);
+    let root = source.root();
+    source.read_node(root).unwrap();
+    source.set_payload(root, b"painted").unwrap();
+    file.save(&mut source, PLAIN).unwrap();
+    file.compact(PLAIN).unwrap();
+    let (back, _) = File::from_bytes(file.bytes().unwrap().to_vec()).unwrap();
+    assert_eq!(back.foreign[0].1, picture);
+    assert_ne!(back.foreign[0].0, back.state(), "the picture is of the state before");
 }

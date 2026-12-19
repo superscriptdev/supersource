@@ -16,7 +16,7 @@ use crate::source::{Content, Payload, Refused, Source};
 use crate::{Id, hex};
 pub use bytes::Known;
 pub use compare::between;
-pub use file::{Changes, From, Over};
+pub use file::{Changes, Over};
 pub use merge::{Decision, How, Merged, What, merge};
 use std::fmt;
 

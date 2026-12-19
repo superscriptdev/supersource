@@ -140,9 +140,9 @@ pub struct Named {
 }
 
 impl Named {
-    pub fn by(entries: &[Entry], kinds: &Kinds) -> Named {
+    pub fn by(parts: &[Part], kinds: &Kinds) -> Named {
         let (mut of_kinds, mut relations) = (vec![false; kinds.kinds().len()], vec![false; kinds.relations().len()]);
-        for part in entries.iter().filter_map(|entry| entry.part.as_ref()) {
+        for part in parts {
             part.kinds.iter().for_each(|&Kind(at)| of_kinds[at as usize] = true);
             part.relations.iter().for_each(|&Relation(at)| relations[at as usize] = true);
         }
@@ -171,16 +171,11 @@ fn placed(used: &[bool]) -> Vec<Option<u16>> {
     used.iter().map(|&used| if used { places.next() } else { None }).collect()
 }
 
-/// One block as the index has it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Entry {
-    pub place: Place,
-    /// What a block of nodes holds, or `None` for a piece of a large payload.
-    pub part: Option<Part>,
-}
-
+/// A block of nodes as the index has it: what it holds, so far as that can be said without reading it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Part {
+    pub place: Place,
+    /// The node its tops lie under, or none for the root's.
     pub parent: Id,
     pub tops: Vec<Top>,
     pub nodes: u64,
@@ -188,6 +183,8 @@ pub struct Part {
     pub relations: Vec<Relation>,
     /// The first id of each run, and one past its last.
     pub runs: Vec<(u64, u64)>,
+    /// The pieces of the large payloads in it, in the order of its nodes, each once.
+    pub pieces: Vec<Place>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -198,17 +195,13 @@ pub struct Top {
     pub label: Option<Box<str>>,
 }
 
-impl Entry {
+impl Part {
     fn write(&self, w: &mut Writer, named: &Named) {
         self.place.write(w);
-        let Some(part) = &self.part else {
-            return w.u8(1);
-        };
-        w.u8(0);
-        w.svar(part.parent.as_signed());
-        w.uvar(part.tops.len() as u64);
+        w.svar(self.parent.as_signed());
+        w.uvar(self.tops.len() as u64);
         let mut before = 0;
-        for top in &part.tops {
+        for top in &self.tops {
             w.svar(top.id.number().wrapping_sub(before) as i64);
             before = top.id.number();
             w.uvar(named.kind(top.kind) as u64);
@@ -218,25 +211,22 @@ impl Entry {
                 w.text(label);
             }
         }
-        w.uvar(part.nodes);
-        rising(w, part.kinds.iter().map(|&kind| named.kind(kind)));
-        rising(w, part.relations.iter().map(|relation| named.relations[relation.0 as usize].unwrap()));
-        w.uvar(part.runs.len() as u64);
+        w.uvar(self.nodes);
+        rising(w, self.kinds.iter().map(|&kind| named.kind(kind)));
+        rising(w, self.relations.iter().map(|relation| named.relations[relation.0 as usize].unwrap()));
+        w.uvar(self.runs.len() as u64);
         let mut before = 0;
-        for &(start, end) in &part.runs {
+        for &(start, end) in &self.runs {
             w.uvar(start - before);
             w.uvar(end - start);
             before = end;
         }
+        w.uvar(self.pieces.len() as u64);
+        self.pieces.iter().for_each(|piece| piece.write(w));
     }
 
-    fn read(r: &mut Reader, kinds: &Kinds) -> Read<Entry> {
+    fn read(r: &mut Reader, kinds: &Kinds) -> Read<Part> {
         let place = Place::read(r)?;
-        match r.u8()? {
-            0 => {}
-            1 => return Ok(Entry { place, part: None }),
-            what => return corrupt!("the index lists a block of type {what}"),
-        }
         let Some(parent) = Id::signed(r.svar()?) else {
             return corrupt!("a part lies under an id there can't be");
         };
@@ -280,7 +270,11 @@ impl Entry {
             runs.push((start, end));
             before = end;
         }
-        Ok(Entry { place, part: Some(Part { parent, tops, nodes, kinds: of_kinds, relations, runs }) })
+        let mut pieces = Vec::new();
+        for _ in 0..r.count(35, "the pieces of a part")? {
+            pieces.push(Place::read(r)?);
+        }
+        Ok(Part { place, parent, tops, nodes, kinds: of_kinds, relations, runs, pieces })
     }
 }
 
@@ -308,8 +302,8 @@ fn read_rising(r: &mut Reader, all: usize, what: &str) -> Read<Vec<u16>> {
     Ok(numbers)
 }
 
-/// The entries as the bytes of pages.
-pub fn write_pages(entries: &[Entry], named: &Named) -> Vec<Vec<u8>> {
+/// The parts as the bytes of pages.
+pub fn write_pages(parts: &[Part], named: &Named) -> Vec<Vec<u8>> {
     let mut pages = Vec::new();
     let (mut body, mut count) = (Writer::new(), 0);
     let finish = |body: &mut Writer, count: &mut u64| {
@@ -319,14 +313,11 @@ pub fn write_pages(entries: &[Entry], named: &Named) -> Vec<Vec<u8>> {
         page.raw(&std::mem::take(body).bytes);
         page.bytes
     };
-    for entry in entries {
-        if let Some(part) = &entry.part
-            && count > 0
-            && (body.len() >= PAGE || body.len() >= PAGE / 4 && ends(part.tops[0].id))
-        {
+    for part in parts {
+        if count > 0 && (body.len() >= PAGE || body.len() >= PAGE / 4 && ends(part.tops[0].id)) {
             pages.push(finish(&mut body, &mut count));
         }
-        entry.write(&mut body, named);
+        part.write(&mut body, named);
         count += 1;
     }
     if count > 0 {
@@ -335,16 +326,16 @@ pub fn write_pages(entries: &[Entry], named: &Named) -> Vec<Vec<u8>> {
     pages
 }
 
-pub fn read_page(bytes: &[u8], kinds: &Kinds, into: &mut Vec<Entry>) -> Read<()> {
+pub fn read_page(bytes: &[u8], kinds: &Kinds, into: &mut Vec<Part>) -> Read<()> {
     let r = &mut Reader::new(bytes);
     let form = r.u8()?;
     if form != 2 {
         return corrupt!("a page of the index begins with {form}");
     }
-    let count = r.count(36, "a page of the index")?;
+    let count = r.count(40, "a page of the index")?;
     into.reserve(count);
     for _ in 0..count {
-        into.push(Entry::read(r, kinds)?);
+        into.push(Part::read(r, kinds)?);
     }
     r.end("a page of the index")
 }

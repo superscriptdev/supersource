@@ -105,8 +105,22 @@ list of others:  uvar type · place
 - **Described** is how much the file says about its kinds: 0 sealed, 1 by reference, 2 shapes, 3 everything
   ([the kinds](#the-kinds)).
 - **The state** is the hash in [What a state's hash is](#what-a-states-hash-is).
-- **Others** are blocks of a type this page doesn't know. A reader keeps them, and a save carries them over with their bytes
-  unchanged.
+- **Others** are blocks of other types, each once. Type 1 is [the files of other programs](#files-of-other-programs). A reader keeps
+  one whose type it doesn't know, and a save carries it over with its bytes unchanged.
+
+### Files of other programs
+
+A state of a source may lie in a file of another program too, such as a picture that it was read from or is written to. One block of
+type 1 lists those files:
+
+```text
+u8 7
+list of files:   hash state · hash of the file's bytes · text where to look for it · text what read or wrote it
+```
+
+A source whose state is another has changed since that file was written, and a file whose bytes have another hash was changed by
+somebody else. What read or wrote it names the program with its version, since another may make other nodes of the same bytes. The
+list is no part of the source's state.
 
 ## Cutting a source into blocks
 
@@ -174,25 +188,23 @@ compressed, so a program can map such a payload and read it as one run.
 
 ## The index
 
-The index lists every block of nodes in the order of the source, a parent's block before the blocks of its children, and the
-children of an open node straight after the block it lies in, each followed by what is under its own open nodes. A piece comes
-after the first block of nodes that uses it, in the order of the nodes.
+The index lists every block of nodes, which is a **part** of the source, in the order of the source: a parent's before those of its
+children, and the children of an open node straight after the part it lies in, each followed by what is under its own open nodes.
 
-The index is cut into **pages**. A page ends before a block of nodes when its entries are at least 32,768 bytes, or at least 8,192
-bytes with a block whose first top has an id that ends a group by the second rule [above](#cutting-a-source-into-blocks).
+The index is cut into **pages**. A page ends before a part when the parts in it take at least 32,768 bytes, or at least 8,192 bytes
+with a part whose first top has an id that ends a group by the second rule [above](#cutting-a-source-into-blocks).
 
 ```text
 u8 2
-list of entries, each:
+list of parts, each:
     place
-    u8 what                       0 a block of nodes, 1 a piece
-    for a block of nodes:
-        svar parent
-        list of tops:             svar id less the id of the top before it (0 before the first) · uvar kind · uvar weight · u8 labelled · text
-        uvar nodes
-        list of kinds in it:      uvar, each less the one before it, rising
-        list of relations in it:  uvar, the same way
-        list of runs of ids:      uvar, the run's start less the end of the run before it · uvar length
+    svar parent
+    list of tops:             svar id less the id of the top before it (0 before the first) · uvar kind · uvar weight · u8 labelled · text
+    uvar nodes
+    list of kinds in it:      uvar, each less the one before it, rising
+    list of relations in it:  uvar, the same way
+    list of runs of ids:      uvar, the run's start less the end of the run before it · uvar length
+    list of pieces:           place, of each piece of the large payloads in it, in the order of its nodes and each once
 ```
 
 - **A kind and a relation here are places in the [kinds](#the-kinds)** of this file.
@@ -205,6 +217,15 @@ list of entries, each:
 
 A reader that has the pages knows every part of the source by its id, its kind and its label, knows what lies in what down to the
 open nodes' children, and can say of any reference whether its target is read, waits in the file, lies in a block this copy lacks, or is gone.
+
+### A copy that holds some of it
+
+A file may lack the block of any part and any piece, with a place whose offset is 0, and still have the whole index. It says which
+state it is of, what is in every part and which hashes to ask another copy for. A block that arrives is added at the end of the file,
+with pages that say where it lies.
+
+A save to such a copy keeps the places of the parts that did not change, held or not, so a source is changed and saved without the
+parts nobody read.
 
 ## The kinds
 

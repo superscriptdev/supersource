@@ -51,6 +51,13 @@ impl Piece {
         Piece { hash: place.hash.into(), lies: Lies::File(store, place) }
     }
 
+    pub fn len(&self) -> u64 {
+        match &self.lies {
+            Lies::Memory(bytes) => bytes.len() as u64,
+            Lies::File(_, place) => place.length,
+        }
+    }
+
     pub fn hash(&self) -> Hash {
         match &self.lies {
             Lies::Memory(bytes) => *self.hash.get_or_init(|| Hash::of(bytes)),

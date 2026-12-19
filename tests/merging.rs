@@ -410,8 +410,8 @@ fn however_two_people_go_their_ways_nothing_is_lost_unsaid() {
 
         // It is a source like any other, which its file gives back.
         let all = ByHand::of(here);
-        let (mut written, mut back) = file::File::from_bytes(file::write(here, Written::default()).unwrap()).unwrap();
-        assert!(written.read_all(&mut back).is_empty());
+        let (_, mut back) = file::File::from_bytes(file::write(here, Written::default()).unwrap()).unwrap();
+        assert!(back.read_all().is_empty());
         same(&back, &all);
         assert_eq!(file::state(&merge(&common, &ours, &common).unwrap().source).unwrap(), file::state(&ours).unwrap());
         assert_eq!(file::state(&merge(&common, &common, &theirs).unwrap().source).unwrap(), file::state(&theirs).unwrap());

@@ -3,7 +3,7 @@
 
 use super::{Known, Step};
 use crate::bytes::{Corrupt, Read, Reader, Writer};
-use crate::file::{Failed, state};
+use crate::file::{Failed, Foreign, state};
 use crate::kinds::Kinds;
 use crate::source::Source;
 use crate::{Hash, SourceId, corrupt};
@@ -16,24 +16,13 @@ const FORM: u8 = 6;
 /// The magic and the version.
 const HEADER: usize = 16;
 
-/// A file of another program, which the state was read from.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct From {
-    /// The hash of the file's bytes.
-    pub bytes: Hash,
-    /// Where to look for it. The hash says whether what is found is it.
-    pub locator: String,
-    /// What read it, and which version of that, since another may make other nodes of the same bytes.
-    pub reader: String,
-}
-
 /// What some changes stand on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Over {
     pub source: SourceId,
     pub state: Hash,
     /// Where the state can be made from, when it lies in no source of its own.
-    pub from: Option<From>,
+    pub from: Option<Foreign>,
 }
 
 /// An open file of changes.
@@ -61,9 +50,7 @@ impl Over {
         w.raw(&self.state.0);
         w.u8(self.from.is_some() as u8);
         if let Some(from) = &self.from {
-            w.raw(&from.bytes.0);
-            w.text(&from.locator);
-            w.text(&from.reader);
+            from.write(&mut w);
         }
         w.bytes
     }
@@ -77,7 +64,7 @@ impl Over {
         let (source, state) = (r.source_id()?, r.hash()?);
         let from = match r.u8()? {
             0 => None,
-            1 => Some(From { bytes: r.hash()?, locator: r.text()?.into(), reader: r.text()?.into() }),
+            1 => Some(Foreign::read(r)?),
             other => return corrupt!("the state is said to come from {other}"),
         };
         r.end("what the changes stand on")?;

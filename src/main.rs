@@ -34,8 +34,7 @@ fn main() -> ExitCode {
         }),
         ["check", path] => check(path),
         ["compact", path, ref rest @ ..] => level(rest).and_then(|how| {
-            let (_, source) = File::read(path)?;
-            file::create(path, &source, how)?;
+            File::open(path)?.0.compact(how)?;
             Ok(ExitCode::SUCCESS)
         }),
         _ => {
@@ -77,19 +76,18 @@ fn stat(path: &str) -> Done<ExitCode> {
     println!("memory     {:.1} MB", source.memory() as f64 / 1048576.0);
     println!("listing    {}", hex(&hash.done()));
     if let Ok((file, _)) = File::open(path) {
-        let parts: Vec<_> = file.index().iter().filter(|entry| entry.part.is_some()).collect();
-        let longest = parts.iter().map(|entry| entry.place.length).max().unwrap_or(0);
+        let longest = file.parts().iter().map(|part| part.place.length).max().unwrap_or(0);
+        let pieces: usize = file.parts().iter().map(|part| part.pieces.len()).sum();
         println!("state      {}", file.state());
-        println!("blocks     {}, the longest {} bytes, and {} pieces", parts.len(), longest, file.index().len() - parts.len());
+        println!("parts      {}, the longest {} bytes, and {} pieces", file.parts().len(), longest, pieces);
         println!("dead       {} bytes of {}", file.dead()?, std::fs::metadata(path)?.len());
     }
     Ok(ExitCode::SUCCESS)
 }
 
 fn check(path: &str) -> Done<ExitCode> {
-    let (mut file, mut source) = File::open(path)?;
-    let mut wrong: Vec<String> =
-        file.read_all(&mut source).into_iter().map(|(block, lost)| format!("block {block}: {lost}")).collect();
+    let (file, mut source) = File::open(path)?;
+    let mut wrong: Vec<String> = source.read_all().into_iter().map(|(part, lost)| format!("part {part}: {lost}")).collect();
     if file.fell_back {
         wrong.push("the newest save was cut short, and this is the one before it".into());
     }

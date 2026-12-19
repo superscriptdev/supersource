@@ -182,18 +182,20 @@ pub enum Held {
 /// Which ids lie in parts of a file that are not read yet.
 #[derive(Clone, Default)]
 pub(crate) struct Unread {
-    /// The first id, one past the last, and the block, by rising id.
+    /// The first id, one past the last, and the part, by rising id.
     pub runs: Vec<(u64, u64, u32)>,
-    pub blocks: Vec<bool>,
+    pub parts: Vec<bool>,
     /// What an unread top is called and what it weighs, by row.
     pub tops: HashMap<u32, (Option<Box<str>>, u64)>,
+    /// Where they are read from.
+    pub index: Option<std::sync::Arc<crate::file::Index>>,
 }
 
 impl Unread {
-    pub fn block_of(&self, id: Id) -> Option<u32> {
+    pub fn part_of(&self, id: Id) -> Option<u32> {
         let after = self.runs.partition_point(|&(start, ..)| start <= id.number());
-        let &(_, end, block) = self.runs.get(after.checked_sub(1)?)?;
-        (id.number() < end && self.blocks[block as usize]).then_some(block)
+        let &(_, end, part) = self.runs.get(after.checked_sub(1)?)?;
+        (id.number() < end && self.parts[part as usize]).then_some(part)
     }
 }
 
@@ -295,7 +297,7 @@ impl Source {
 
     pub fn held(&self, id: Id) -> Held {
         match self.row(id) {
-            NO_ROW if id.is_some() && self.unread.block_of(id).is_some() => Held::NotRead,
+            NO_ROW if id.is_some() && self.unread.part_of(id).is_some() => Held::NotRead,
             NO_ROW => Held::Gone,
             row if self.rows[row as usize].flags & flag::APART != 0 => Held::NotRead,
             _ => Held::Here,
@@ -463,7 +465,7 @@ impl Source {
 
     /// Whether parts of the file it came from are not read yet.
     pub fn is_partly_read(&self) -> bool {
-        self.unread.blocks.contains(&true)
+        self.unread.parts.contains(&true)
     }
 
     /// A node and everything under it, each before its children.
