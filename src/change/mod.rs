@@ -6,7 +6,9 @@
 mod bytes;
 mod compare;
 mod file;
+mod merge;
 
+mod payload;
 pub mod regions;
 
 use crate::kinds::{About, Kind, Of, Relation};
@@ -15,6 +17,7 @@ use crate::{Id, hex};
 pub use bytes::Known;
 pub use compare::between;
 pub use file::{Changes, From, Over};
+pub use merge::{Decision, How, Merged, What, merge};
 use std::fmt;
 
 #[derive(Clone, Debug, PartialEq)]

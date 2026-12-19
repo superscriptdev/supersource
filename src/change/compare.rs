@@ -159,28 +159,19 @@ impl Run<'_> {
         if self.now.children(parent).eq(after.children(parent)) {
             return Ok(());
         }
-        let place: HashMap<Id, usize> = after.children(parent).zip(0..).collect();
-        let have: Vec<(Id, usize)> = self.now.children(parent).filter_map(|id| Some((id, *place.get(&id)?))).collect();
-        let order: Vec<usize> = have.iter().map(|&(_, place)| place).collect();
-        let stay: HashSet<Id> = rising(&order).into_iter().map(|at| have[at].0).collect();
-        // Where the next child goes: right after the one before it.
-        let mut next = 0;
-        for id in after.children(parent) {
-            if stay.contains(&id) {
-                next += self.now.children(parent).skip(next).position(|one| one == id).unwrap() + 1;
-                continue;
-            }
-            if self.now.held(id) == Held::Here {
-                if self.now.parent(id) == parent && self.now.place_of(id).unwrap() < next {
-                    next -= 1;
-                }
-                self.make(Change::Move { id, parent, place: next })?;
+        let wanted: Vec<Id> = after.children(parent).collect();
+        let kinds: HashMap<Id, Kind> = wanted.iter().map(|&id| (id, self.kind(id))).collect();
+        let changes = &mut self.changes;
+        arrange(&mut self.now, parent, &wanted, &mut |now, id, place| {
+            let change = if now.held(id) == Held::Here {
+                Change::Move { id, parent, place }
             } else {
-                self.add(id, parent, next)?;
-            }
-            next += 1;
-        }
-        Ok(())
+                Change::Add { id, parent, place, kind: kinds[&id], payload: after.payload(id).own() }
+            };
+            change.apply(now)?;
+            changes.push(change);
+            Ok(())
+        })
     }
 
     /// What the second state does not have. Everything it keeps has been moved out by now.
@@ -190,6 +181,34 @@ impl Run<'_> {
             .collect();
         gone.into_iter().try_for_each(|id| self.make(Change::Delete { id }))
     }
+}
+
+/// Puts the children of a node in an order, with as few of them moved as can be. `put` places one that moves or is not there yet.
+/// Children that are not in the order stay among the others.
+pub(super) fn arrange(
+    now: &mut Source,
+    parent: Id,
+    wanted: &[Id],
+    put: &mut dyn FnMut(&mut Source, Id, usize) -> Result<(), Refused>,
+) -> Result<(), Refused> {
+    let place: HashMap<Id, usize> = wanted.iter().copied().zip(0..).collect();
+    let have: Vec<(Id, usize)> = now.children(parent).filter_map(|id| Some((id, *place.get(&id)?))).collect();
+    let order: Vec<usize> = have.iter().map(|&(_, place)| place).collect();
+    let stay: HashSet<Id> = rising(&order).into_iter().map(|at| have[at].0).collect();
+    // Where the next child goes: right after the one before it.
+    let mut next = 0;
+    for &id in wanted {
+        if stay.contains(&id) {
+            next += now.children(parent).skip(next).position(|one| one == id).unwrap() + 1;
+            continue;
+        }
+        if now.parent(id) == parent && now.place_of(id).unwrap() < next {
+            next -= 1;
+        }
+        put(now, id, next)?;
+        next += 1;
+    }
+    Ok(())
 }
 
 /// Whether another source says something else of a kind, and no less: one that knows the hash of its layout alone adds nothing to

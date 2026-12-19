@@ -1,7 +1,7 @@
 //! The parts of a payload that change on their own. A record's fields are such parts, so two people who change two of them have
 //! changed two things, and a step that changes one says that one.
 
-use super::shape::{Number, Shape, Type, size_of};
+use super::shape::{Shape, Type, size_of};
 use super::{Kinds, Reads};
 
 /// One part: bytes that change as one.
@@ -27,8 +27,9 @@ pub struct Units {
     pub body: Body,
     /// The parts of the head, by their place there, that say how long each side of a grid in the body is.
     pub sides: Vec<usize>,
-    /// The place of the body's field.
+    /// The place of the body's field, and where it says that it is set.
     pub body_field: u32,
+    pub body_set: Option<(u64, u8)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -67,6 +68,7 @@ impl Units {
         }
         for (place, field) in record.fields.iter().enumerate().filter(|(_, field)| field.body) {
             units.body_field = place as u32;
+            units.body_set = (record.partial && !record.together).then_some((place as u64 / 8, 1 << (place % 8)));
             units.body = match &field.holds {
                 Type::Text => Body::Text,
                 Type::List(item) => Body::Items(size_of(item, shapes).unwrap_or(1)),
@@ -158,19 +160,4 @@ impl Kinds {
         }
         name
     }
-}
-
-/// A whole number from the bytes of one, or `None` for another type of number.
-pub fn whole(number: Number, bytes: &[u8]) -> Option<i128> {
-    Some(match number {
-        Number::I8 => i8::from_le_bytes(bytes.try_into().ok()?) as i128,
-        Number::I16 => i16::from_le_bytes(bytes.try_into().ok()?) as i128,
-        Number::I32 => i32::from_le_bytes(bytes.try_into().ok()?) as i128,
-        Number::I64 => i64::from_le_bytes(bytes.try_into().ok()?) as i128,
-        Number::U8 | Number::Bool => *bytes.first()? as i128,
-        Number::U16 => u16::from_le_bytes(bytes.try_into().ok()?) as i128,
-        Number::U32 => u32::from_le_bytes(bytes.try_into().ok()?) as i128,
-        Number::U64 => u64::from_le_bytes(bytes.try_into().ok()?) as i128,
-        Number::F16 | Number::F32 | Number::F64 => return None,
-    })
 }

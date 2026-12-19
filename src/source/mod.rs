@@ -9,7 +9,7 @@
 
 pub mod column;
 mod ids;
-pub mod incoming;
+mod incoming;
 mod large;
 
 use crate::kinds::{Kind, Kinds, Of, Reads, Relation};
@@ -17,6 +17,7 @@ use crate::{Id, SourceId};
 use column::Column;
 use ids::Ids;
 pub(crate) use ids::NO_ROW;
+pub use incoming::Incoming;
 pub(crate) use large::Piece;
 pub use large::{Large, Lost};
 use std::collections::HashMap;

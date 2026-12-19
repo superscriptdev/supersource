@@ -1,6 +1,7 @@
 //! What a source's kinds and relations are: who each is, what it is called and how its bytes read.
 
 mod adopt;
+mod convert;
 pub mod shape;
 pub mod units;
 
@@ -190,7 +191,11 @@ impl Kinds {
 
     /// The hash of how something's bytes are laid out, or 32 zeros when nobody knows.
     pub fn layout(&self, about: &About) -> Hash {
-        match about.reads {
+        self.layout_of(about.reads)
+    }
+
+    pub fn layout_of(&self, reads: Reads) -> Hash {
+        match reads {
             Reads::Unknown => Hash::default(),
             Reads::Layout(hash) => hash,
             Reads::Shape(at) => self.layouts[at as usize],

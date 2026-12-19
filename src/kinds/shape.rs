@@ -53,6 +53,27 @@ impl Number {
         }
     }
 
+    /// The whole number some bytes are, or `None` for a number with a fraction.
+    pub fn whole(self, bytes: &[u8]) -> Option<i128> {
+        let mut all = [0; 16];
+        all[..bytes.len()].copy_from_slice(bytes);
+        let unsigned = u128::from_le_bytes(all) as i128;
+        match self {
+            Number::F16 | Number::F32 | Number::F64 => None,
+            Number::I8 | Number::I16 | Number::I32 | Number::I64 => {
+                let unused = 128 - 8 * bytes.len() as u32;
+                Some(unsigned << unused >> unused)
+            }
+            _ => Some(unsigned),
+        }
+    }
+
+    /// The bytes of a whole number, or `None` where it has no place.
+    pub fn of_whole(self, whole: i128) -> Option<Vec<u8>> {
+        let bytes = whole.to_le_bytes()[..self.size() as usize].to_vec();
+        (self.whole(&bytes) == Some(whole) && (self != Number::Bool || whole < 2)).then_some(bytes)
+    }
+
     pub fn word(self) -> &'static str {
         ["i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f16", "f32", "f64", "bool"][self as usize - 1]
     }

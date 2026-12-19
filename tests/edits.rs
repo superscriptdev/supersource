@@ -3,7 +3,7 @@
 mod common;
 
 use common::*;
-use supersource::source::incoming::Incoming;
+use supersource::source::Incoming;
 use supersource::{Id, Source};
 
 #[test]
