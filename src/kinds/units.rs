@@ -106,7 +106,7 @@ impl Units {
             self.masks.push((base, record.mask()));
         }
         for (place, field) in record.fields.iter().enumerate().filter(|(_, field)| !field.body) {
-            let Some(size) = size_of(&field.holds, shapes).filter(|&size| size > 0) else { continue };
+            let Some(size) = field.in_place(shapes).filter(|&size| size > 0) else { continue };
             let path = [path, &[place as u32]].concat();
             let mut set = set.to_vec();
             if record.partial {

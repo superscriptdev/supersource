@@ -66,10 +66,10 @@ impl Kinds {
     }
 
     fn record(&self, was: &Record, now: &Record, bytes: &[u8], into: &mut [u8]) -> Option<()> {
-        for (at, field) in now.fields.iter().enumerate().filter(|(_, field)| !field.body) {
-            let Some(size) = size_of(&field.holds, &self.shapes) else { continue };
+        for (at, field) in now.fields.iter().enumerate() {
+            let Some(size) = field.in_place(&self.shapes) else { continue };
             let (start, size) = (field.offset as usize, size as usize);
-            let old = was.fields.iter().position(|old| !old.body && is_one(old, field));
+            let old = was.fields.iter().position(|old| !old.body && !old.is_apart() && is_one(old, field));
             let Some(old) = old.filter(|&old| !was.partial || is_set(bytes, old)) else {
                 if let Some(usual) = field.says.usual.as_ref().filter(|_| !now.partial) {
                     into[start..start + usual.len()].copy_from_slice(usual);

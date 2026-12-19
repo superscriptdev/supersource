@@ -98,6 +98,7 @@ pub fn kinds() -> Kinds {
             number("normalised", Number::Bool, 35),
             number("required", Number::Bool, 36),
             number("retired", Number::Bool, 37),
+            number("apart", Number::Bool, 38),
             text(),
         ],
     ));

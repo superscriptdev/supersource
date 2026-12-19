@@ -25,7 +25,8 @@ use crate::kinds::{About, Kind, Kinds, Name, Of, Relation};
 use crate::{Id, SourceId};
 use std::collections::HashMap;
 
-/// What kinds and relations are called in a text: what they are labelled, or that after their identity where two share a label.
+/// What kinds and relations are called in a text: what they are labelled, or that after their identity where two share a label. A
+/// label in a node whose record has a field of that name means the field.
 pub struct Labels<'a> {
     kinds: &'a Kinds,
     kind: HashMap<&'a str, u32>,
@@ -42,15 +43,26 @@ impl<'a> Labels<'a> {
         Labels { kinds, kind: count(kinds.kinds()), relation: count(kinds.relations()) }
     }
 
-    pub fn kind(&self, out: &mut String, kind: Kind) {
+    /// `inside` is the kind of the node above it, when that is in the text too.
+    pub fn kind(&self, out: &mut String, kind: Kind, inside: Option<Kind>) {
         let about = self.kinds.kind(kind);
-        label(out, about, self.kind[about.label.as_str()] == 1);
+        let is_alone = match inside.and_then(|inside| field(self.kinds, inside, &about.label)) {
+            Some(field) => field == about.name,
+            None => self.kind[about.label.as_str()] == 1,
+        };
+        label(out, about, is_alone);
     }
 
     pub fn relation(&self, out: &mut String, relation: Relation) {
         let about = self.kinds.relation(relation);
         label(out, about, self.relation[about.label.as_str()] == 1);
     }
+}
+
+/// The field of a kind's record that has a name and is a node of its own.
+fn field(kinds: &Kinds, kind: Kind, name: &str) -> Option<Name> {
+    let fields = kinds.fields_apart(kinds.kind(kind).reads);
+    fields.into_iter().find(|field| field.name == name).and_then(|field| field.identity)
 }
 
 fn label(out: &mut String, about: &About, is_alone: bool) {
@@ -78,6 +90,14 @@ impl Called {
             text.skip(library.to_string().len() + 1 + rest.find('/').unwrap() + 1);
         }
         Ok(Called { identity, label: text.name().ok_or("a line begins with a kind, such as `note`")? })
+    }
+
+    /// The kind it is in a node of the kind `inside`, whose fields come first.
+    fn find_in(mut self, kinds: &mut Kinds, more: &[&Kinds], inside: Option<Kind>) -> Result<Of, String> {
+        if self.identity.is_none() {
+            self.identity = inside.and_then(|inside| field(kinds, inside, &self.label));
+        }
+        self.find(kinds, more, true)
     }
 
     /// The kind or the relation it is, taken over from one of `more` when the source has none like it.

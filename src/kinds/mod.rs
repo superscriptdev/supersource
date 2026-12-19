@@ -9,7 +9,7 @@ pub mod units;
 pub use adopt::Adopted;
 
 use crate::{Hash, SourceId};
-use shape::{Shape, ShapeError};
+use shape::{Field, Shape, ShapeError};
 use std::collections::{BTreeMap, HashMap};
 
 /// Who a kind, a relation, a record or a field is: the source that declares it and its number there. A
@@ -146,7 +146,7 @@ impl Kinds {
     /// Adds a shape to the list, after the shapes it names but for itself, which a list of its own may hold. Answers its place.
     pub fn add_shape(&mut self, shape: Shape) -> Result<u32, ShapeError> {
         shape::check(&shape, self.shapes.len(), &self.shapes, self.shapes.len() + 1)?;
-        self.layouts.push(shape::layout(&shape, &self.shapes, &self.layouts));
+        self.layouts.push(shape::layout(&shape, &self.layouts));
         self.shapes.push(shape);
         Ok(self.shapes.len() as u32 - 1)
     }
@@ -158,7 +158,7 @@ impl Kinds {
         }
         self.layouts.clear();
         for shape in &shapes {
-            let layout = shape::layout(shape, &shapes, &self.layouts);
+            let layout = shape::layout(shape, &self.layouts);
             self.layouts.push(layout);
         }
         self.shapes = shapes;
@@ -201,6 +201,23 @@ impl Kinds {
             Reads::Layout(hash) => hash,
             Reads::Shape(at) => self.layouts[at as usize],
         }
+    }
+
+    /// The fields of a kind's record that are nodes of their own, each of the kind that is the field. Those of a choice are the ones
+    /// of its cases.
+    pub fn fields_apart(&self, reads: Reads) -> Vec<&Field> {
+        let Reads::Shape(at) = reads else { return Vec::new() };
+        let records: Vec<u32> = match &self.shapes[at as usize] {
+            Shape::Record(_) => vec![at],
+            Shape::Choice(choice) => choice.cases.iter().filter_map(|case| case.record).collect(),
+        };
+        let mut fields = Vec::new();
+        for at in records {
+            if let Shape::Record(record) = &self.shapes[at as usize] {
+                fields.extend(record.fields.iter().filter(|field| field.is_apart()));
+            }
+        }
+        fields
     }
 
     /// Whether a kind's payload is text and nothing else, so it can stand for the node in a list.

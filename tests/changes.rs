@@ -258,7 +258,7 @@ fn a_part_of_one_state_goes_into_another_under_its_ids() {
             let root = chance.one(&ids);
             let before = into.clone();
             match graft(&mut into, &from, &[root]) {
-                Ok(step) => {
+                Ok(done) => {
                     made += 1;
                     assert_eq!(tree::hash(&into, root).unwrap(), tree::hash(&from, root).unwrap());
                     assert_eq!(into.parent(root), from.parent(root));
@@ -267,10 +267,9 @@ fn a_part_of_one_state_goes_into_another_under_its_ids() {
                     for id in before.walk(before.root()).filter(|id| !part.contains(id)) {
                         assert!(into.payload(id) == before.payload(id) && into.parent(id) == before.parent(id));
                     }
-                    let back = before.clone();
-                    let mut again = back.clone();
-                    step.apply(&mut again).unwrap();
-                    assert_eq!(state(&again).unwrap(), state(&into).unwrap());
+                    let mut again = into.clone();
+                    done.back.apply(&mut again).unwrap();
+                    assert_eq!(state(&again).unwrap(), state(&before).unwrap());
                 }
                 Err(why) => {
                     assert!(!why.is_empty());

@@ -90,7 +90,20 @@ pub struct Step {
     pub changes: Vec<Change>,
 }
 
+/// A step that was made, and the one that takes it back.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Made {
+    pub step: Step,
+    pub back: Step,
+}
+
 impl Step {
+    /// Makes the changes, and answers them with those that take them back.
+    pub fn make(self, source: &mut Source) -> Result<Made, Refused> {
+        let back = self.apply(source)?;
+        Ok(Made { step: self, back })
+    }
+
     pub fn is_empty(&self) -> bool {
         self.changes.is_empty()
     }

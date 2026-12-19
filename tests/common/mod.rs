@@ -288,12 +288,14 @@ pub fn shapes(chance: &mut Chance) -> Kinds {
         for one in 0..chance.up_to(7) {
             let mut field = Field::new(&name(one), holds(chance), 0);
             let size = size_of(&field.holds, kinds.shapes());
+            field.apart = size.is_none() && matches!(field.holds, Type::Shape(_)) || chance.up_to(12) == 0;
+            let size = size.filter(|_| !field.apart);
             if size.is_some() && chance.up_to(5) == 0 {
                 field.count = 1 + chance.up_to(4);
             }
             let item = if let Type::List(item) = &field.holds { size_of(item, kinds.shapes()) } else { None };
             let can_end = field.holds == Type::Text || item.is_some_and(|size| size > 0);
-            field.body = can_end && !record.fields.iter().any(|field| field.body);
+            field.body = can_end && !field.apart && !record.fields.iter().any(|field| field.body);
             let says = &mut field.says;
             says.normalised = chance.up_to(9) == 0;
             says.required = chance.up_to(9) == 0;
@@ -314,8 +316,8 @@ pub fn shapes(chance: &mut Chance) -> Kinds {
         if chance.up_to(4) == 0 {
             // One for another program's bytes, with each field after the one before and a gap.
             let mut next = record.mask() + 3;
-            for field in record.fields.iter_mut().filter(|field| !field.body) {
-                if let Some(size) = size_of(&field.holds, kinds.shapes()) {
+            for field in &mut record.fields {
+                if let Some(size) = field.in_place(kinds.shapes()) {
                     (field.offset, next) = (next, next + size * field.count);
                 }
             }

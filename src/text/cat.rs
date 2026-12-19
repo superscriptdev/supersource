@@ -23,7 +23,7 @@ pub fn cat(source: &Source, top: Id, show: Show, each: &mut dyn FnMut(&str)) -> 
         let kind = source.kind(id).ok_or_else(|| Lost::Damaged(format!("there is no {id}")))?;
         line.clear();
         line.push_str(&indent);
-        labels.kind(&mut line, kind);
+        labels.kind(&mut line, kind, if id == top { None } else { source.kind(source.parent(id)) });
         let is_here = source.held(id) == Held::Here;
         let (payload, rows) = if is_here {
             print(&source.kinds, source.kinds.kind(kind).reads, source.payload(id), show.whole)?

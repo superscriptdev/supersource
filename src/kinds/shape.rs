@@ -127,16 +127,34 @@ pub struct Field {
     pub count: u64,
     /// It lies after the record's size and goes on to the end of the payload.
     pub body: bool,
+    /// It is a node of its own, in the record's node. Text, bytes and a list are, also where this does not say so, unless they
+    /// are the body.
+    pub apart: bool,
     pub says: Says,
 }
 
 impl Field {
     pub fn new(name: &str, holds: Type, offset: u64) -> Field {
-        Field { identity: None, name: name.to_string(), holds, offset, count: 1, body: false, says: Says::default() }
+        Field { identity: None, name: name.to_string(), holds, offset, count: 1, body: false, apart: false, says: Says::default() }
     }
 
     pub fn body(name: &str, holds: Type) -> Field {
         Field { body: true, ..Field::new(name, holds, 0) }
+    }
+
+    /// Whether it is a node of its own.
+    pub fn is_apart(&self) -> bool {
+        !self.body && (self.apart || matches!(self.holds, Type::Text | Type::Bytes | Type::List(_)))
+    }
+
+    /// The bytes that one of it takes, when it lies in its record.
+    pub fn in_place(&self, shapes: &[Shape]) -> Option<u64> {
+        if self.body || self.apart { None } else { size_of(&self.holds, shapes) }
+    }
+
+    /// Whether it is a list that has a node for each item, since the items have no size to lie side by side.
+    pub fn is_many(&self, shapes: &[Shape]) -> bool {
+        matches!(&self.holds, Type::List(item) if self.is_apart() && size_of(item, shapes).is_none_or(|size| size == 0))
     }
 }
 
@@ -247,18 +265,23 @@ fn no<T>(why: String) -> Result<T, ShapeError> {
     Err(ShapeError(why))
 }
 
-/// The bytes a type takes in place, or `None` for one that has no fixed size.
+/// The bytes a type takes in place, or `None` for one that has no fixed size or has fields that are nodes of their own.
 pub fn size_of(holds: &Type, shapes: &[Shape]) -> Option<u64> {
     match holds {
         Type::Number(number) => Some(number.size()),
         Type::Raw(size) => Some(*size),
         Type::Shape(at) => {
             let shape = shapes.get(*at as usize)?;
-            let flat = match shape {
-                Shape::Record(record) => !record.fields.iter().any(|f| f.body),
-                Shape::Choice(_) => true,
+            let goes_on = |record: &Record| record.fields.iter().any(|field| field.body || field.is_apart());
+            let case_goes_on = |case: &Case| match case.record.and_then(|at| shapes.get(at as usize)) {
+                Some(Shape::Record(record)) => goes_on(record),
+                _ => false,
             };
-            flat.then(|| shape.size())
+            let goes_on = match shape {
+                Shape::Record(record) => goes_on(record),
+                Shape::Choice(choice) => choice.cases.iter().any(case_goes_on),
+            };
+            (!goes_on).then(|| shape.size())
         }
         Type::Text | Type::Bytes | Type::List(_) => None,
     }
@@ -286,7 +309,19 @@ pub(crate) fn check(shape: &Shape, at: usize, shapes: &[Shape], known: usize) ->
                 if matches!(item, Type::Shape(s) if *s as usize >= known) {
                     return no(format!("{} names a shape there is none of", whose()));
                 }
-                let one = size_of(&field.holds, shapes);
+                let one = if field.apart { None } else { size_of(&field.holds, shapes) };
+                if field.body && field.apart {
+                    return no(format!("{} is the body and a node of its own", whose()));
+                }
+                if let Type::List(item) = &field.holds
+                    && let Type::List(inner) = &**item
+                    && size_of(inner, shapes).is_none()
+                {
+                    return no(format!(
+                        "{} is a list of lists of what has no fixed size. A record around the inner list is",
+                        whose()
+                    ));
+                }
                 if field.body {
                     bodies += 1;
                     let ends = match &field.holds {
@@ -310,10 +345,13 @@ pub(crate) fn check(shape: &Shape, at: usize, shapes: &[Shape], known: usize) ->
                         return no(format!("{} lies over the bits that say which fields are set", whose()));
                     }
                 } else if field.count != 1 {
-                    return no(format!("{} has no fixed size, so it can't lie side by side", whose()));
+                    return no(format!("{} is a node of its own, so it can't lie side by side", whose()));
+                } else if !field.is_apart() {
+                    return no(format!("{} goes on in nodes of its own, and the record says it lies in place", whose()));
                 }
                 let says = &field.says;
-                let single = if let Type::List(item) = &field.holds { size_of(item, shapes) } else { one };
+                let single =
+                    if let Type::List(item) = &field.holds { size_of(item, shapes) } else { size_of(&field.holds, shapes) };
                 let wrong = |value: &Option<Vec<u8>>, count: u64| {
                     value.as_ref().is_some_and(|v| single.and_then(|s| s.checked_mul(count)) != Some(v.len() as u64))
                 };
@@ -333,8 +371,10 @@ pub(crate) fn check(shape: &Shape, at: usize, shapes: &[Shape], known: usize) ->
             for case in &choice.cases {
                 let Some(record) = case.record else { continue };
                 flat(&Type::Shape(record), &format!("case `{}` of `{}`", case.name, choice.name))?;
-                match size_of(&Type::Shape(record), shapes) {
-                    Some(size) if matches!(shapes[record as usize], Shape::Record(_)) && size <= choice.size - choice.room => {}
+                let fits =
+                    |record: &Record| record.size <= choice.size - choice.room && !record.fields.iter().any(|field| field.body);
+                match &shapes[record as usize] {
+                    Shape::Record(record) if fits(record) => {}
                     _ => {
                         return no(format!("case `{}` of `{}` holds what doesn't fit there", case.name, choice.name));
                     }
@@ -347,11 +387,11 @@ pub(crate) fn check(shape: &Shape, at: usize, shapes: &[Shape], known: usize) ->
 
 /// The hash of how a shape lays its bytes out, from those of the shapes before it. Two shapes that lay them out
 /// alike have one. A field that is a node of its own has no place in the bytes, so it has none here.
-pub(super) fn layout(shape: &Shape, shapes: &[Shape], layouts: &[Hash]) -> Hash {
+pub(super) fn layout(shape: &Shape, layouts: &[Hash]) -> Hash {
     let mut w = Writer::new();
     match shape {
         Shape::Record(record) => {
-            let here: Vec<&Field> = record.fields.iter().filter(|f| f.body || size_of(&f.holds, shapes).is_some()).collect();
+            let here: Vec<&Field> = record.fields.iter().filter(|field| !field.is_apart()).collect();
             w.u8(1);
             w.u8(record.partial as u8);
             w.uvar(record.size);
@@ -413,6 +453,7 @@ const RETIRED: u64 = 128;
 const UNIT: u64 = 256;
 const NOTE: u64 = 512;
 const ELSEWHERE: u64 = 1024;
+const APART: u64 = 2048;
 
 /// Writes shapes with the libraries they name as places in a list.
 pub(crate) struct ShapeWriter<'a> {
@@ -506,6 +547,7 @@ impl ShapeWriter<'_> {
             (unit.is_some(), UNIT),
             (note.is_some(), NOTE),
             (says.elsewhere.is_some(), ELSEWHERE),
+            (field.apart, APART),
         ] {
             bits |= if there { bit } else { 0 };
         }
@@ -606,7 +648,7 @@ fn read_field(r: &mut Reader, libraries: &[SourceId], before: &[Shape]) -> Read<
     let name = r.text()?.to_string();
     let holds = read_type(r, 0)?;
     let (offset, count, bits) = (r.uvar()?, r.uvar()?, r.uvar()?);
-    if bits >= ELSEWHERE * 2 {
+    if bits >= APART * 2 {
         return corrupt!("field `{name}` says {bits}, which this version has no meaning for");
     }
     let has = |bit| bits & bit != 0;
@@ -645,7 +687,7 @@ fn read_field(r: &mut Reader, libraries: &[SourceId], before: &[Shape]) -> Read<
         note,
         elsewhere,
     };
-    Ok(Field { identity, name, holds, offset, count, body: has(BODY), says })
+    Ok(Field { identity, name, holds, offset, count, body: has(BODY), apart: has(APART), says })
 }
 
 #[cfg(test)]
@@ -733,7 +775,7 @@ mod tests {
         if let Shape::Record(record) = &mut titled {
             record.fields.push(Field::new("title", Type::Text, 0));
         }
-        let of = |shape: &Shape| layout(shape, &[], &[]);
+        let of = |shape: &Shape| layout(shape, &[]);
         assert_eq!(of(&shapes[0]), of(&shapes[1]));
         assert_ne!(of(&shapes[0]), of(&shapes[2]));
         assert_eq!(of(&shapes[0]), of(&titled));

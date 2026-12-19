@@ -73,6 +73,21 @@ impl Source {
         Ok(self.held(id) == Held::Here)
     }
 
+    /// Reads the parts that a node and what is under it lie in, as many levels down as are asked for, or all.
+    pub fn read_tree(&mut self, top: Id, levels: Option<usize>) -> Result<(), Lost> {
+        let mut level = vec![top];
+        for at in 0.. {
+            for &id in &level {
+                self.read_node(id)?;
+            }
+            if levels == Some(at) || level.is_empty() {
+                break;
+            }
+            level = level.iter().flat_map(|&id| self.children(id)).collect();
+        }
+        Ok(())
+    }
+
     /// Reads every part that is not read yet, and answers those it could not read. What is in them stays unread.
     pub fn read_all(&mut self) -> Vec<(usize, Lost)> {
         let Some(index) = self.unread.index.clone() else { return Vec::new() };

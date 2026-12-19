@@ -69,7 +69,7 @@ fn text_that_comes_back_as_it_was_printed_is_no_change() {
             text += &shown(&source, source.root(), show);
             text += &stamp(&source, source.root()).unwrap();
             let done = put(&mut source, &text, &[], false).unwrap();
-            assert_eq!(done.step.changes, []);
+            assert_eq!(done.made.step.changes, []);
         }
     }
 }
@@ -93,7 +93,7 @@ fn a_source_becomes_what_the_text_of_another_state_says() {
         }
         // An id that came and went in the later state is no new node's.
         from.number_from(to.next_id()).unwrap();
-        let was = from.clone();
+        let was = file::state(from).unwrap();
         let done = put(from, &text, &[], false).unwrap_or_else(|why| panic!("{why}\n{text}"));
         // The text of both is the same but for the numbers of the new nodes.
         let mut made = shown(from, from.root(), WHOLE);
@@ -106,10 +106,9 @@ fn a_source_becomes_what_the_text_of_another_state_says() {
             assert_eq!(made, want);
         }
         assert_eq!(made.len(), want.len());
-        // What it answers are the changes it made.
-        let mut again = was.clone();
-        done.step.apply(&mut again).unwrap();
-        assert_eq!(file::state(&again).unwrap(), file::state(from).unwrap());
+        // And it is taken back by what it answers.
+        done.made.back.apply(from).unwrap();
+        assert_eq!(file::state(from).unwrap(), was);
     }
 }
 
@@ -182,8 +181,8 @@ fn a_text_adds_moves_restates_and_takes_away() {
     put(&mut source, rows, &[], false).unwrap();
     assert!(shown(&source, Id::new(1), WHOLE).contains("| 2, 7, false"));
     let one = put(&mut source, "table  {columns 3} [id, x, flag]   n1\n  | 1, 7, true\n  | 2, 8, false", &[], false).unwrap();
-    assert_eq!(one.step.changes.len(), 1);
-    assert!(one.step.changes[0].to_string().starts_with("splice n1 at 16, 12 bytes"), "{}", one.step.changes[0]);
+    assert_eq!(one.made.step.changes.len(), 1);
+    assert!(one.made.step.changes[0].to_string().starts_with("splice n1 at 16, 12 bytes"), "{}", one.made.step.changes[0]);
 
     // With `...` nothing is taken away, and what comes after it is last.
     put(&mut source, "folder  n0\n  folder \"first\" @a\n  ...\n  folder \"last\"\n    --uses--> @a", &[], false).unwrap();
@@ -274,7 +273,7 @@ fn a_long_body_stays_when_the_text_says_how_long_it_is() {
         assert_eq!(source.payload(id).to_vec().unwrap(), [&8u32.to_le_bytes()[..], &cells].concat());
         // All of it comes back too.
         let text = shown(&source, id, WHOLE);
-        assert_eq!(put(&mut source, &text, &[], false).unwrap().step.changes, []);
+        assert_eq!(put(&mut source, &text, &[], false).unwrap().made.step.changes, []);
     }
     let id = source.add_last(source.root(), BYTES, &chance.bytes(65)).unwrap();
     assert_eq!(shown(&source, id, Show::default()), format!("bytes  <65 bytes>   {id}\n"));
@@ -298,7 +297,7 @@ fn kinds_come_from_another_source_and_two_of_one_name_are_told_apart() {
     source.add_last(root, more, b"the other").unwrap();
     let text = shown(&source, root, WHOLE);
     assert!(text.contains(&format!("{}/900/folder  \"the other\"", own::LIBRARY)));
-    assert_eq!(put(&mut source, &text, &[], false).unwrap().step.changes, []);
+    assert_eq!(put(&mut source, &text, &[], false).unwrap().made.step.changes, []);
     assert!(refused(&source, "folder n0").contains("2 kinds are called `folder`"));
 }
 

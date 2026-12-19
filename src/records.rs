@@ -3,12 +3,13 @@
 //!
 //! [`declare`] makes the shapes and the kinds that some nodes declare, and [`write`] makes the nodes that declare some shapes.
 
-use crate::kinds::shape::{Case, Choice, Field, Number, Record, Says, Shape, Type, check, size_of};
-use crate::kinds::{Kinds, Name, Of, Reads, facts};
+use crate::change::{Made, between};
+use crate::kinds::shape::{Case, Choice, Field, Number, Record, Says, Shape, ShapeError, Type, check, size_of};
+use crate::kinds::{Kind, Kinds, Name, Of, Reads, Relation, facts};
 use crate::own::{self, Own};
 use crate::source::{Held, Refused};
 use crate::{Id, Source, elsewhere};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// What a source declares.
 #[derive(Clone, Default)]
@@ -35,11 +36,11 @@ pub fn lay_out(record: &mut Record, shapes: &[Shape], given: &dyn Fn(usize) -> O
     let (mut end, mut most) = (at, 1);
     for (place, field) in record.fields.iter_mut().enumerate() {
         let align = align_of(&field.holds, shapes);
-        let size = size_of(&field.holds, shapes);
+        let size = field.in_place(shapes);
         if field.body || size.is_some() {
             most = most.max(align);
         }
-        let Some(size) = size.filter(|_| !field.body) else { continue };
+        let Some(size) = size else { continue };
         field.offset = given(place).or_else(|| at.checked_next_multiple_of(align)).unwrap_or(u64::MAX);
         at = field.offset.saturating_add(size.saturating_mul(field.count));
         end = end.max(at);
@@ -90,19 +91,29 @@ pub fn declare(source: &Source, libraries: &[&Declared]) -> Result<Declared, Vec
         place: HashMap::new(),
         order: Vec::new(),
         on_the_way: Vec::new(),
+        open: HashSet::new(),
+        alone: Vec::new(),
         faults: Vec::new(),
     };
     let nodes: Vec<Id> = source.walk(source.root()).collect();
+    reader.find_open(&nodes);
     for &id in &nodes {
         if matches!(own::kind(source, id), own::RECORD | own::CHOICE) {
             reader.visit(id);
         }
     }
     reader.shapes();
-    for &id in &nodes {
-        reader.kind(id);
+    if reader.faults.is_empty() {
+        nodes.iter().for_each(|&id| reader.kind(id));
+        reader.fields_apart();
     }
-    if reader.faults.is_empty() { Ok(reader.into) } else { Err(reader.faults) }
+    let mut faults = Vec::new();
+    for fault in reader.faults {
+        if !faults.contains(&fault) {
+            faults.push(fault);
+        }
+    }
+    if faults.is_empty() { Ok(reader.into) } else { Err(faults) }
 }
 
 struct Declaring<'a> {
@@ -116,6 +127,10 @@ struct Declaring<'a> {
     /// Each after those that lie in it.
     order: Vec<Id>,
     on_the_way: Vec<Id>,
+    /// The records and choices that have fields which are not in their bytes, so one of them lies in no other.
+    open: HashSet<Id>,
+    /// The shape of a node that holds one value of a type, for the fields that are nodes of their own.
+    alone: Vec<(Type, u32)>,
     faults: Vec<Fault>,
 }
 
@@ -131,6 +146,7 @@ struct FieldSays {
     normalised: bool,
     required: bool,
     retired: bool,
+    apart: bool,
     name: String,
 }
 
@@ -148,6 +164,7 @@ fn field_of(bytes: &[u8]) -> Option<FieldSays> {
         normalised: head[35] != 0,
         required: head[36] != 0,
         retired: head[37] != 0,
+        apart: head[38] != 0,
         name: String::from_utf8(name.to_vec()).ok()?,
     })
 }
@@ -230,7 +247,7 @@ impl Declaring<'_> {
                 let says = field_of(&self.bytes(field));
                 let Some(says) = says.filter(|says| says.holds == own::SHAPE && (says.lists == 0 || says.body)) else { continue };
                 let Some(target) = self.held_by(field) else { continue };
-                if says.body || !self.has_body(target) {
+                if says.body || !says.apart && !self.open.contains(&target) {
                     self.visit(target);
                 }
             }
@@ -257,18 +274,49 @@ impl Declaring<'_> {
         self.order.push(id);
     }
 
-    /// Whether a record goes on past its size, so it can't lie in another.
-    fn has_body(&self, id: Id) -> bool {
-        let mut left = Some(id);
-        // A record that begins with itself is found where it is put in the order.
-        for _ in 0..DEEPEST {
-            let Some(id) = left else { break };
-            if own::children(self.source, id, own::FIELD).any(|field| field_of(&self.bytes(field)).is_some_and(|says| says.body)) {
-                return true;
+    /// Finds the records that go on past their own bytes: those with a body or with a field that is a node, and each that has one
+    /// of them as a field or begins with its fields.
+    fn find_open(&mut self, nodes: &[Id]) {
+        // Who is open when a record is.
+        let mut with: HashMap<Id, Vec<Id>> = HashMap::new();
+        let mut left = Vec::new();
+        for &id in nodes {
+            let what = own::kind(self.source, id);
+            if what == own::RECORD
+                && let Some(first) = own::targets(self.source, id, own::HOLDS).next()
+            {
+                with.entry(first).or_default().push(id);
             }
-            left = own::targets(self.source, id, own::HOLDS).next();
+            let Some(says) = (what == own::FIELD).then(|| field_of(&self.bytes(id))).flatten() else { continue };
+            let mut whose = self.source.parent(id);
+            if own::kind(self.source, whose) == own::CASE {
+                whose = self.source.parent(whose);
+            }
+            if says.holds != own::SHAPE || says.lists > 0 {
+                let is_open = says.body || says.apart || says.lists > 0 || matches!(says.holds, own::TEXT | own::BYTES);
+                left.extend(is_open.then_some(whose));
+            } else if let Some(target) = own::targets(self.source, id, own::HOLDS).next() {
+                with.entry(target).or_default().push(whose);
+                left.extend((says.apart || says.body).then_some(whose));
+                if own::kind(self.source, target) == own::ELSEWHERE
+                    && self.outside(id, target)
+                    && size_of(&Type::Shape(self.outside[&target]), self.into.kinds.shapes()).is_none()
+                {
+                    left.push(target);
+                }
+            }
         }
-        false
+        while let Some(id) = left.pop() {
+            if self.open.insert(id) {
+                left.extend(with.remove(&id).unwrap_or_default());
+            }
+        }
+    }
+
+    /// Whether a field holds a record that goes on past its own bytes, so it is a node of its own without saying so.
+    fn is_open(&self, field: Id, says: &FieldSays) -> bool {
+        let mut target = own::targets(self.source, field, own::HOLDS);
+        says.holds == own::SHAPE && says.lists == 0 && !says.body && target.next().is_some_and(|target| self.open.contains(&target))
     }
 
     fn at(&self, id: Id) -> Option<u32> {
@@ -350,11 +398,12 @@ impl Declaring<'_> {
             given.push(says.offset);
             record.fields.push(Field {
                 identity: self.name(field),
-                name: says.name,
+                name: says.name.clone(),
                 holds,
                 offset: 0,
                 count: says.count,
                 body: says.body,
+                apart: says.apart || self.is_open(field, &says),
                 says: Says {
                     normalised: says.normalised,
                     usual: value(own::USUAL),
@@ -450,6 +499,51 @@ impl Declaring<'_> {
         Shape::Choice(choice)
     }
 
+    /// Makes a kind of each field that is a node of its own.
+    fn fields_apart(&mut self) {
+        for id in self.order.clone() {
+            let at = match self.into.shapes.get(&id) {
+                Some(&at) if own::kind(self.source, id) != own::CHOICE => at,
+                _ => continue,
+            };
+            let fields: Vec<Field> = self.into.kinds.fields_apart(Reads::Shape(at)).into_iter().cloned().collect();
+            for field in fields {
+                let Some(name) = field.identity.filter(|name| self.into.kinds.find(*name).is_none()) else { continue };
+                let is_many = field.is_many(self.into.kinds.shapes());
+                let holds = match field.holds {
+                    Type::List(item) if is_many => *item,
+                    holds => holds,
+                };
+                if self.into.kinds.kinds().len() >= crate::kinds::MOST {
+                    return self.fault(Id::new(name.number), "there are more kinds than one source has room for");
+                }
+                match self.alone(holds) {
+                    Ok(at) => {
+                        let kind = self.into.kinds.use_kind(name, &field.name);
+                        self.into.kinds.describe(kind, if is_many { 0 } else { facts::ONE }, Reads::Shape(at));
+                    }
+                    Err(why) => self.fault(Id::new(name.number), why.0),
+                }
+            }
+        }
+    }
+
+    /// The shape of a node that holds a value of a type and nothing else.
+    fn alone(&mut self, holds: Type) -> Result<u32, ShapeError> {
+        if let Type::Shape(at) = holds {
+            return Ok(at);
+        }
+        if let Some((_, at)) = self.alone.iter().find(|(one, _)| *one == holds) {
+            return Ok(*at);
+        }
+        let body = matches!(holds, Type::Text | Type::Bytes | Type::List(_));
+        let mut record = Record { fields: vec![Field { body, ..Field::new("", holds.clone(), 0) }], ..Record::default() };
+        lay_out(&mut record, self.into.kinds.shapes(), &|_| None);
+        let at = self.into.kinds.add_shape(Shape::Record(record))?;
+        self.alone.push((holds, at));
+        Ok(at)
+    }
+
     fn kind(&mut self, id: Id) {
         let what = own::kind(self.source, id);
         if what != own::KIND && what != own::RELATION {
@@ -476,6 +570,70 @@ impl Declaring<'_> {
         let kind = self.into.kinds.use_kind(name, &self.text(id, 5));
         self.into.kinds.describe(kind, facts, reads);
     }
+}
+
+/// Makes the kinds of a source what they are declared as now, with each payload and what each reference carries put into the new
+/// shape. Answers the step it made. A value that has no place in the new shape is a fault, and nothing is changed then.
+pub fn take_up(source: &mut Source, declared: &Declared) -> Result<Made, Vec<Fault>> {
+    let root = source.root();
+    let whole = |why: Refused| vec![Fault { node: root, why: why.0 }];
+    if source.is_partly_read() {
+        return Err(whole(Refused("parts of the source are not read yet".into())));
+    }
+    let (mut after, mut faults) = (source.clone(), Vec::new());
+    let kinds = (0..source.kinds.kinds().len() as u16).map(|at| Of::Kind(Kind(at)));
+    let relations = (0..source.kinds.relations().len() as u16).map(|at| Of::Relation(Relation(at)));
+    for of in kinds.chain(relations) {
+        let was = source.kinds.about(of);
+        let place = match of {
+            Of::Kind(_) => declared.kinds.find(was.name).map(Of::Kind),
+            Of::Relation(_) => declared.kinds.find_relation(was.name).map(Of::Relation),
+        };
+        let Some(now) = place.map(|of| declared.kinds.about(of)).filter(|now| !source.kinds.same(was, &declared.kinds, now)) else {
+            continue;
+        };
+        let now = after.kinds.adopt_about(&declared.kinds, now);
+        let (from, to) = (after.kinds.adopt_about(&source.kinds, was).reads, now.reads);
+        // Bytes nobody could read before are taken to be what is declared now.
+        let is_moved = from != Reads::Unknown && after.kinds.layout_of(from) != after.kinds.layout_of(to);
+        let kinds = after.kinds.clone();
+        let mut convert = |node: Id, bytes: &[u8]| {
+            let made = kinds.convert(from, to, bytes);
+            if made.is_none() {
+                faults.push(Fault { node, why: format!("what it says by `{}` has no place in the new record", was.label) });
+            }
+            made
+        };
+        match of {
+            _ if !is_moved => {}
+            Of::Kind(kind) => {
+                for id in source.of_kind(kind).filter(|&id| !source.payload(id).is_empty()) {
+                    let bytes = source.payload(id).to_vec().map_err(|lost| whole(Refused(lost.to_string())))?;
+                    if let Some(bytes) = convert(id, &bytes) {
+                        after.set_payload(id, &bytes).map_err(whole)?;
+                    }
+                }
+            }
+            Of::Relation(relation) => {
+                for id in source.walk(root) {
+                    for (place, one) in source.references(id).enumerate() {
+                        if one.relation != relation || one.target.is_none() || one.data.is_empty() {
+                            continue;
+                        }
+                        if let Some(data) = convert(id, one.data) {
+                            after.disconnect(id, place).map_err(whole)?;
+                            after.connect(id, place, relation, one.target, &data).map_err(whole)?;
+                        }
+                    }
+                }
+            }
+        }
+        after.say(of, &now.label, now.facts, now.reads);
+    }
+    if !faults.is_empty() {
+        return Err(faults);
+    }
+    between(source, &after).and_then(|step| step.make(source)).map_err(whole)
 }
 
 /// Makes nodes under `parent` that declare every shape, kind and relation of a list, and answers the node of each shape that has
@@ -581,14 +739,14 @@ fn write_fields(
         let says = &field.says;
         let offset = given.map_or(-1, |offset| offset as i64);
         let elsewhere = says.elsewhere.map_or(-1, |number| number as i64);
-        let bits = [field.body, says.normalised, says.required, says.retired].map(|says| says as u8);
+        let bits = [field.body, says.normalised, says.required, says.retired, field.apart].map(|says| says as u8);
         let mut payload = Vec::with_capacity(40 + field.name.len());
         for number in [offset as u64, field.count, raw, elsewhere as u64] {
             payload.extend_from_slice(&number.to_le_bytes());
         }
         payload.extend_from_slice(&[code, lists]);
         payload.extend_from_slice(&bits);
-        payload.extend_from_slice(&[0, 0]);
+        payload.push(0);
         payload.extend_from_slice(field.name.as_bytes());
         let node = source.add_last(parent, own.kind(own::FIELD), &payload)?;
         if let Some(target) = target {

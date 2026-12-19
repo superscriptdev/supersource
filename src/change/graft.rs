@@ -2,16 +2,16 @@
 //! also from another source, then means the same in both.
 
 use super::compare::{between, whole};
-use super::{Step, connects};
+use super::{Made, connects};
 use crate::kinds::Adopted;
 use crate::source::{Refused, Source};
 use crate::{Id, SourceId};
 use std::collections::HashSet;
 
-/// Makes the tree under each of `roots` in `into` what it is in `from`, and answers the step, which is made. One that only `from`
+/// Makes the tree under each of `roots` in `into` what it is in `from`, and answers the step it made. One that only `from`
 /// has goes under the parent it has there, after the nearest child before it that both have, and one that `from` has no more is
 /// deleted. Everything that stands against it is answered at once, and nothing is changed then.
-pub fn graft(into: &mut Source, from: &Source, roots: &[Id]) -> Result<Step, Vec<String>> {
+pub fn graft(into: &mut Source, from: &Source, roots: &[Id]) -> Result<Made, Vec<String>> {
     let one = |why: Refused| vec![why.0];
     whole(into, "the state to put it into").map_err(one)?;
     whole(from, "the state it comes from").map_err(one)?;
@@ -62,11 +62,8 @@ pub fn graft(into: &mut Source, from: &Source, roots: &[Id]) -> Result<Step, Vec
     if !wrong.is_empty() {
         return Err(wrong);
     }
-    let made = roots.iter().try_for_each(|&root| replace(&mut after, from, &names, root)).and_then(|()| {
-        let step = between(into, &after)?;
-        step.apply(into)?;
-        Ok(step)
-    });
+    let made =
+        roots.iter().try_for_each(|&root| replace(&mut after, from, &names, root)).and_then(|()| between(into, &after)?.make(into));
     made.map_err(one)
 }
 

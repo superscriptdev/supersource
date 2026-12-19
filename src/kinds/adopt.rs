@@ -63,7 +63,7 @@ impl Kinds {
         for at in new {
             let mut shape = from.shapes[at as usize].clone();
             shape.each_shape(&mut |at| *at = place[at]);
-            self.layouts.push(super::shape::layout(&shape, &self.shapes, &self.layouts));
+            self.layouts.push(super::shape::layout(&shape, &self.layouts));
             self.shapes.push(shape);
         }
         Reads::Shape(place[&top])
@@ -95,8 +95,8 @@ fn same_shape(here: &[Shape], one: u32, there: &[Shape], two: u32, met: &mut Has
             alike
                 && one.fields.len() == two.fields.len()
                 && one.fields.iter().zip(&two.fields).all(|(one, two)| {
-                    let alike = (&one.identity, &one.name, one.offset, one.count, one.body, &one.says)
-                        == (&two.identity, &two.name, two.offset, two.count, two.body, &two.says);
+                    let alike = (&one.identity, &one.name, one.offset, one.count, one.body, one.apart, &one.says)
+                        == (&two.identity, &two.name, two.offset, two.count, two.body, two.apart, &two.says);
                     alike && same_type(&one.holds, &two.holds, &mut same)
                 })
         }

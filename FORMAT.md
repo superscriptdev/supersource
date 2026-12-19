@@ -294,8 +294,11 @@ anywhere, with an `align` of 1. A field with a `count` above 1 is that many side
 **One field may be the record's body,** which is a text, bytes or a list whose items have a fixed size. It lies after the `size` bytes
 and goes on to the end of the payload. Which field it is stays as it was first declared.
 
-**Any other field of text, bytes or a list is a node of its own,** a child of the record's node. Its kind is the field, since a field
-and a kind are both known by a library and a number. A list whose items have no fixed size has each item as a child of that node.
+**Any other field of text, bytes or a list is a node of its own,** a child of the record's node, and so is one that says it. A record or
+a choice with such fields, or with a body, lies in no other, so a field that holds one is a node too. The node's kind is the field,
+since a field and a kind are both known by a library and a number. Its payload is the value: a text, bytes or a list as the body of a
+record that has nothing else, and a record or a choice as it is. A list whose items have no fixed size, or take no bytes, is a node of the
+field for each item, in their order.
 
 **A choice's** `tag` is the number type of its value. Where its cases hold fields, they are a record that starts at `room`, and a
 case names the record by its place in the list plus one, or 0 when it holds none.
@@ -315,6 +318,7 @@ What a field `says` beyond that is a set of bits, and what each brings follows i
 | 256 | its unit | `text` |
 | 512 | a note about it | `text` |
 | 1024 | its number in another system | `uvar` |
+| 2048 | it is a node of its own, which text, bytes and a list that are not the body are without it | |
 
 A record's `facts` are two bits.
 
@@ -350,7 +354,7 @@ them as it does any other. With them a source declares the records of its own ki
 |---|---|---|
 | 1 | `record` | `size` u64 at 0 · `align` u8 at 8 · `together` bool at 9 · `partial` bool at 10 · 5 zeros · its name |
 | 2 | `choice` | `size` u64 at 0 · `room` u64 at 8 · `align` u8 at 16 · `tag` u8 at 17 · 6 zeros · its name |
-| 3 | `field` | `offset` i64 at 0 · `count` u64 at 8 · `raw` u64 at 16 · `elsewhere` i64 at 24 · `holds` u8 at 32 · `lists` u8 at 33 · `body` bool at 34 · `normalised` bool at 35 · `required` bool at 36 · `retired` bool at 37 · 2 zeros · its name |
+| 3 | `field` | `offset` i64 at 0 · `count` u64 at 8 · `raw` u64 at 16 · `elsewhere` i64 at 24 · `holds` u8 at 32 · `lists` u8 at 33 · `body` bool at 34 · `normalised` bool at 35 · `required` bool at 36 · `retired` bool at 37 · `apart` bool at 38 · a zero · its name |
 | 4 | `case` | `value` i64 at 0 · its name |
 | 5 | `kind` | `closed`, `ordered`, `about`, `editing` and `one`, a bool each from 0 on · what it is called |
 | 6 | `relation` | what it is called |
@@ -374,6 +378,9 @@ The fields of a record are its children in their order, the cases of a choice ar
 case's. The identity of a kind, a relation, a record, a choice, a case and a field is the id of the source that declares it with the
 number of its node, so a rename or a move leaves it the one it is.
 
+A field that is a node of its own is a kind of that identity too, called what the field is. A node holds one of it at most, unless it
+is a list with a node for each item.
+
 A field's `holds` is the number of its type, where 17 is the record or the choice its reference `holds` names. `lists` is how many
 lists it is in, `raw` how many bytes a type of 16 has, and `elsewhere` its number in another system, or -1.
 
@@ -382,6 +389,7 @@ lists it is in, `raw` how many bytes a type of 16 has, and `elsewhere` its numbe
 - A field with an `offset` of -1 lies at the next multiple of what its type aligns to, after the field before it. The first one lies
   after the bits of a record whose fields may be unset. A number aligns to its size, a record and a choice to their `align`, and
   anything else to 1.
+- A field that is a node of its own has no offset. One that holds a record or a choice with such fields is one without saying so.
 - A record with an `align` of 0 aligns to the most that a field in its bytes does, its body's items included, and one with a `size` of
   0 ends at the next multiple of that after its last field.
 - A choice with a `tag` of 0 has the first of `u8`, `i8`, `u16`, `i16`, `u32`, `i32` and `i64` that has every value. With a `size` of 0,

@@ -108,10 +108,12 @@ pub fn check(source: &Source) -> Vec<Finding> {
 
 /// The fields of a record that are nodes of their own and have to be there.
 fn needed(kinds: &Kinds, reads: Reads) -> Vec<(Name, &str)> {
-    let Reads::Shape(at) = reads else { return Vec::new() };
-    let Shape::Record(record) = &kinds.shapes()[at as usize] else { return Vec::new() };
-    let is_node = |field: &&Field| !field.body && size_of(&field.holds, kinds.shapes()).is_none() && field.says.required;
-    record.fields.iter().filter(is_node).filter_map(|field| Some((field.identity?, field.name.as_str()))).collect()
+    // A choice has the fields of the case it is, which the bytes of each node say.
+    if matches!(reads, Reads::Shape(at) if matches!(kinds.shapes()[at as usize], Shape::Choice(_))) {
+        return Vec::new();
+    }
+    let needed = kinds.fields_apart(reads).into_iter().filter(|field| field.says.required);
+    needed.filter_map(|field| Some((field.identity?, field.name.as_str()))).collect()
 }
 
 /// What is wrong with some bytes that are to read one way, or `None`.
@@ -226,7 +228,7 @@ impl<'a> Bytes<'a> {
     fn record(&mut self, at: u32, record: &Record, bytes: &[u8]) -> Fine {
         let shapes = self.kinds.shapes();
         for (place, field) in record.fields.iter().enumerate() {
-            let size = size_of(&field.holds, shapes).filter(|_| !field.body);
+            let size = field.in_place(shapes);
             if record.partial {
                 let is_set = bytes[place / 8] & 1 << (place % 8) != 0;
                 if is_set && size.is_none() && !field.body {
@@ -289,9 +291,8 @@ fn cells(record: &Record, field: &Field, head: &[u8]) -> Option<i128> {
 
 /// The runs of a record's bytes that no field covers.
 fn gaps(record: &Record, shapes: &[Shape]) -> Vec<(usize, usize)> {
-    let flat = record.fields.iter().filter(|field| !field.body);
-    let end = |field: &Field| Some(field.offset + size_of(&field.holds, shapes)? * field.count);
-    let mut lies: Vec<(u64, u64)> = flat.filter_map(|field| Some((field.offset, end(field)?))).collect();
+    let end = |field: &Field| Some(field.offset + field.in_place(shapes)? * field.count);
+    let mut lies: Vec<(u64, u64)> = record.fields.iter().filter_map(|field| Some((field.offset, end(field)?))).collect();
     lies.sort_unstable();
     let (mut at, mut gaps) = (record.mask(), Vec::new());
     for (start, end) in lies.into_iter().chain([(record.size, record.size)]) {

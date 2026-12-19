@@ -8,6 +8,7 @@ use supersource::kinds::shape::{Number, Record, Shape};
 use supersource::kinds::{Kinds, Name, Reads, facts};
 use supersource::own::{self, Own};
 use supersource::records::{self, Declared, Fault, declare};
+use supersource::text::put;
 use supersource::{Hash, Id, Source, SourceId};
 
 /// A source whose root is a kind of its own, with Supersource's kinds in it.
@@ -123,7 +124,11 @@ fn what_can_not_be_is_said_of_the_node_that_says_it() {
     let branches = field_of(&mut source, &own, tree, "branches", own::SHAPE, Some(tree), 1, false);
     assert!(declare(&source, &[]).is_ok());
     let trunk = field(&mut source, &own, tree, "trunk", own::SHAPE, Some(tree));
-    assert_eq!(why(declare(&source, &[]))[0].0, tree);
+    assert!(declare(&source, &[]).unwrap().kinds.find(Name::new(source.id, trunk.number())).is_some());
+    let round = record(&mut source, &own, "Round", false);
+    field(&mut source, &own, round, "again", own::SHAPE, Some(round));
+    assert_eq!(why(declare(&source, &[]))[0].0, round);
+    source.delete(round).unwrap();
     source.delete(trunk).unwrap();
 
     source.splice(height, 32, 1, &[99]).unwrap();
@@ -231,4 +236,129 @@ fn declarations_by_chance_are_read_or_refused() {
             assert!(!faults.is_empty());
         }
     }
+}
+
+const BOOKS: &str = r#"library  n0
+  ...
+  choice  {} "Binding"   @binding
+    case  {value 0} "paper"
+    case  {value 1} "cloth"
+      field  {offset -1, count 1, elsewhere -1, holds u16} "threads"
+  record  {} "Chapter"   @chapter
+    field  {offset -1, count 1, elsewhere -1, holds text, body true} "words"
+    field  {offset -1, count 1, elsewhere -1, holds record, lists 1} "inside"   @inside
+      --holds--> @chapter
+  record  {} "Book"   @book
+    field  {offset -1, count 1, elsewhere -1, holds u32} "pages"   @pages
+    field  {offset -1, count 1, elsewhere -1, holds record} "binding"
+      --holds--> @binding
+    field  {offset -1, count 1, elsewhere -1, holds text, required true} "title"   @title
+    field  {offset -1, count 1, elsewhere -1, holds text, lists 1} "authors"
+    field  {offset -1, count 1, elsewhere -1, holds record, lists 1} "chapters"
+      --holds--> @chapter
+    field  {offset -1, count 1, elsewhere -1, holds record} "foreword"
+      --holds--> @chapter
+    field  {offset -1, count 1, elsewhere -1, holds f32, apart true} "weight"
+  kind  {} "book"   @kind
+    --holds--> @book
+  record  {} "Person"   @person
+    field  {offset -1, count 1, elsewhere -1, holds text} "title"
+  kind  {} "person"
+    --holds--> @person
+"#;
+
+#[test]
+fn a_record_with_texts_and_lists_is_a_node_with_a_node_for_each() {
+    let (mut source, _) = library(1);
+    put(&mut source, BOOKS, &[], false).unwrap_or_else(|why| panic!("{why}"));
+    let found = declare(&source, &[]).unwrap_or_else(|why| panic!("{why:?}")).kinds;
+    let mut shelf = Source::new(SourceId([2; 16]));
+    shelf.number_from(1000).unwrap();
+    let root = shelf.kinds.use_kind(Name::new(shelf.id, 0), "shelf");
+    shelf.add_root(root, &[]).unwrap();
+    let text = r#"shelf  0x   n1000
+  book  {pages 320, binding cloth {threads 4}}
+    title  "Emma"
+    authors  "Jane Austen"
+    authors  "Somebody else"
+    chapters  "It began."
+      inside  "A part of it."
+        inside  "And one of that."
+    chapters  "It ended."
+    foreword  "Read this first."
+    weight  0.5
+  person  raw 0x
+    title  "Reader"
+"#;
+    let text = text.replace("  person  raw 0x\n", "  person\n");
+    put(&mut shelf, &text, &[&found], false).unwrap_or_else(|why| panic!("{why}"));
+    // Two records have a field called `title`, and the one it stands in says which.
+    let mut shown = String::new();
+    supersource::text::cat(&shelf, shelf.root(), Default::default(), &mut |line| {
+        let line = line.rsplit_once("   n").map_or(line, |(line, _)| line);
+        shown += &format!("{line}\n");
+    })
+    .unwrap();
+    assert_eq!(shown.replace("shelf  0x", "shelf  0x   n1000"), text);
+    assert!(supersource::check::check(&shelf).iter().all(|one| one.node == shelf.root()));
+
+    // A book without its title is told of, and one with two.
+    let book = shelf.children(shelf.root()).next().unwrap();
+    let title = shelf.children(book).next().unwrap();
+    let kind = shelf.kind(title).unwrap();
+    shelf.add_last(book, kind, b"Another").unwrap();
+    shelf.move_to(title, shelf.root(), 0).unwrap();
+    shelf.delete(shelf.children(book).last().unwrap()).unwrap();
+    let said: Vec<String> = supersource::check::check(&shelf).into_iter().map(|one| one.why).collect();
+    assert!(said.contains(&"`book` has no `title`".to_string()), "{said:?}");
+}
+
+#[test]
+fn a_source_follows_its_declarations_when_they_change() {
+    let (mut source, _) = library(1);
+    put(&mut source, BOOKS, &[], false).unwrap();
+    let before = declare(&source, &[]).unwrap();
+    let mut shelf = Source::new(SourceId([2; 16]));
+    let root = shelf.kinds.use_kind(Name::new(shelf.id, 0), "shelf");
+    shelf.add_root(root, &[]).unwrap();
+    let text = "shelf n0\n  book {pages 320, binding cloth {threads 4}}\n    title \"Emma\"\n  book {pages 70000}";
+    put(&mut shelf, text, &[&before.kinds], false).unwrap();
+
+    // The pages are told by another name and come after a price with a usual value, and the cases change their numbers.
+    let named = |name: &str| {
+        let is_it = |id: &Id| {
+            supersource::text::print(&source.kinds, source.kinds.kind(source.kind(*id).unwrap()).reads, source.payload(*id), true)
+                .unwrap()
+                .0
+                .ends_with(&format!("\"{name}\""))
+        };
+        source.walk(source.root()).find(is_it).unwrap()
+    };
+    let (pages, paper, cloth, book) = (named("pages"), named("paper"), named("cloth"), named("Book"));
+    let change = format!(
+        "record {{}} \"Book\" {book}\n  field {{offset -1, count 1, elsewhere -1, holds f64}} \"price\"\n    usual 0x0000000000000840\n  ...\n  field {{offset -1, count 1, elsewhere -1, holds u64}} \"sheets\" {pages}\ncase {{value 7}} \"paper\" {paper}\ncase {{value 9}} \"cloth\" {cloth}\n  ...\n"
+    );
+    put(&mut source, &change, &[], false).unwrap_or_else(|why| panic!("{why}\n{change}"));
+    let now = declare(&source, &[]).unwrap_or_else(|why| panic!("{why:?}"));
+    let was = supersource::file::state(&shelf).unwrap();
+    let done = records::take_up(&mut shelf, &now).unwrap();
+    let books: Vec<Id> = shelf.children(shelf.root()).collect();
+    let say = |id: Id| {
+        supersource::text::print(&shelf.kinds, shelf.kinds.kind(shelf.kind(id).unwrap()).reads, shelf.payload(id), true).unwrap().0
+    };
+    assert_eq!(say(books[0]), "{price 3, binding cloth {threads 4}, sheets 320}");
+    assert_eq!(say(books[1]), "{price 3, binding paper, sheets 70000}");
+    assert!(records::take_up(&mut shelf, &now).unwrap().step.is_empty());
+    // It is a step like any other, so it is taken back.
+    let mut again = shelf.clone();
+    done.back.apply(&mut again).unwrap();
+    assert_eq!(supersource::file::state(&again).unwrap(), was);
+
+    // 70,000 sheets have no place in 16 bits, so nothing is changed and the book is named.
+    put(&mut source, &format!("field {{offset -1, count 1, elsewhere -1, holds u16}} \"sheets\" {pages}"), &[], false).unwrap();
+    let small = declare(&source, &[]).unwrap();
+    let state = supersource::file::state(&shelf).unwrap();
+    let faults = records::take_up(&mut shelf, &small).unwrap_err();
+    assert_eq!(faults.iter().map(|fault| fault.node).collect::<Vec<_>>(), [books[1]]);
+    assert_eq!(supersource::file::state(&shelf).unwrap(), state);
 }

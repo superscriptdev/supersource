@@ -229,8 +229,7 @@ fn is_hex(holds: &Type) -> bool {
 
 /// The fields of a record that lie in its own bytes.
 fn flat<'a>(record: &'a Record, shapes: &'a [Shape]) -> impl Iterator<Item = (usize, &'a Field, u64)> {
-    let flat = record.fields.iter().enumerate().filter(|(_, field)| !field.body);
-    flat.filter_map(|(at, field)| Some((at, field, size_of(&field.holds, shapes)?)))
+    record.fields.iter().enumerate().filter_map(|(at, field)| Some((at, field, field.in_place(shapes)?)))
 }
 
 /// The one field of a record that is nothing but a value, which is written without a name.

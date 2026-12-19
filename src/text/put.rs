@@ -2,7 +2,7 @@
 
 use super::value::{Cursor, Given, head_size, takes_nothing};
 use super::{Called, id, read, stamp};
-use crate::change::{Step, among};
+use crate::change::{Made, among};
 use crate::kinds::{Kind, Kinds, Of, Relation};
 use crate::source::{Held, Lost, Refused};
 use crate::{Id, Source, SourceId, own};
@@ -12,8 +12,8 @@ use std::fmt;
 /// What a text made of a source.
 #[derive(Debug, Default)]
 pub struct Put {
-    /// The changes, which are made.
-    pub step: Step,
+    /// The changes it made.
+    pub made: Made,
     /// What the text calls each new node that it gives a name, with the id it got.
     pub named: Vec<(String, Id)>,
     /// Every node the text has a line for.
@@ -80,8 +80,9 @@ pub fn put(source: &mut Source, text: &str, more: &[&Kinds], force: bool) -> Res
     let more: Vec<&Kinds> = more.iter().copied().chain([&ours]).collect();
     let (mut entries, shown) = lines(source.id, text)?;
     let (mut kinds, mut edges) = (source.kinds.clone(), Vec::new());
-    for entry in &mut entries {
-        edges.push(words(entry, &mut kinds, &more)?);
+    for at in 0..entries.len() {
+        let inside = entries[at].parent.map(|parent| entries[parent].kind);
+        edges.push(words(&mut entries[at], inside, &mut kinds, &more)?);
     }
     let lost = |line: usize| move |lost: Lost| Wrong { line, why: lost.to_string() };
     for entry in &entries {
@@ -89,7 +90,7 @@ pub fn put(source: &mut Source, text: &str, more: &[&Kinds], force: bool) -> Res
             return wrong(entry.line, format!("there is no {}, and a line without an id adds a node", entry.id));
         }
         if entry.id.is_some() && entry.parent.is_none() {
-            read_tree(source, entry.id).map_err(lost(entry.line))?;
+            source.read_tree(entry.id, None).map_err(lost(entry.line))?;
         }
     }
     let mut after = source.clone();
@@ -105,23 +106,9 @@ pub fn put(source: &mut Source, text: &str, more: &[&Kinds], force: bool) -> Res
     let gone = make(&mut after, &mut entries, &edges)?;
     let nodes: Vec<Id> = entries.iter().map(|entry| entry.id).collect();
     let whole = |why: Refused| Wrong { line: 0, why: why.0 };
-    let step = among(source, &after, &nodes, &gone).map_err(whole)?;
-    step.apply(source).map_err(whole)?;
+    let made = among(source, &after, &nodes, &gone).and_then(|step| step.make(source)).map_err(whole)?;
     let named = entries.iter().filter_map(|entry| Some((entry.name?.to_string(), entry.id))).collect();
-    Ok(Put { step, named, nodes })
-}
-
-/// Reads every part that a node and what is under it lie in.
-fn read_tree(source: &mut Source, top: Id) -> Result<(), Lost> {
-    loop {
-        let left: Vec<Id> = source.walk(top).filter(|&id| source.held(id) == Held::NotRead).collect();
-        if left.is_empty() {
-            return Ok(());
-        }
-        for id in left {
-            source.read_node(id)?;
-        }
-    }
+    Ok(Put { made, named, nodes })
 }
 
 type Shown<'a> = (usize, Id, &'a str);
@@ -196,11 +183,11 @@ fn lines(source: SourceId, text: &str) -> Result<(Vec<Entry<'_>>, Vec<Shown<'_>>
 }
 
 /// Reads the words of an entry's lines, now that its kind says how.
-fn words<'a>(entry: &mut Entry<'a>, kinds: &mut Kinds, more: &[&Kinds]) -> Result<Vec<Edge<'a>>, Wrong> {
+fn words<'a>(entry: &mut Entry<'a>, inside: Option<Kind>, kinds: &mut Kinds, more: &[&Kinds]) -> Result<Vec<Edge<'a>>, Wrong> {
     let at = entry.line;
     let mut line = Cursor::new(entry.text);
     let called = Called::read(&mut line).map_err(|why| Wrong { line: at, why })?;
-    let Of::Kind(kind) = called.find(kinds, more, true).map_err(|why| Wrong { line: at, why })? else { unreachable!() };
+    let Of::Kind(kind) = called.find_in(kinds, more, inside).map_err(|why| Wrong { line: at, why })? else { unreachable!() };
     entry.kind = kind;
     let is_end = |rest: &str| rest.is_empty() || rest.starts_with('@') || id(rest).is_some();
     if !is_end(line.rest()) || !entry.rows.is_empty() {
