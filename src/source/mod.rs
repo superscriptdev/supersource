@@ -20,7 +20,7 @@ pub(crate) use ids::NO_ROW;
 pub use incoming::Incoming;
 pub(crate) use large::PayloadChunk;
 pub use large::{Large, Lost};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 /// A payload longer than this is kept in chunks.
@@ -217,6 +217,13 @@ impl Clone for Tag {
     fn clone(&self) -> Tag {
         Tag::new()
     }
+}
+
+/// How a source was at some time of this run of the program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Moment {
+    source: u64,
+    clock: u32,
 }
 
 #[derive(Clone)]
@@ -446,6 +453,41 @@ impl Source {
     /// the same. It is for this run of the program.
     pub fn changed(&self, id: Id) -> u32 {
         self.changed.get(self.row(id) as usize).copied().unwrap_or(0)
+    }
+
+    /// How the source is now, to ask `since` later.
+    pub fn now(&self) -> Moment {
+        Moment { source: self.tag.number(), clock: self.clock }
+    }
+
+    /// The nodes that changed after a moment, with those they lie in, each after the node it lies in. A node that went is told of by
+    /// the one it lay in. It costs what changed, however large the source is. `None` when the moment is of another source or copy, or
+    /// the source was opened a part at a time.
+    pub fn since(&self, moment: Moment) -> Option<Vec<Id>> {
+        if moment.source != self.tag.number() || !self.unread.chunks.is_empty() {
+            return None;
+        }
+        let mut found = Vec::new();
+        let mut left = if self.root.is_some() { vec![self.row(self.root)] } else { Vec::new() };
+        while let Some(row) = left.pop() {
+            if self.changed[row as usize] > moment.clock {
+                found.push(self.ids[row as usize]);
+                left.extend(self.child_rows(row).iter().rev());
+            }
+        }
+        Some(found)
+    }
+
+    /// Which of some nodes a reference here leads to. It looks no further once each is found.
+    pub fn led_to(&self, mut wanted: HashSet<Id>) -> HashSet<Id> {
+        let mut found = HashSet::new();
+        for row in (0..self.rows.len() as u32).filter(|&row| self.ids[row as usize].is_some()) {
+            if wanted.is_empty() {
+                break;
+            }
+            found.extend(self.link_run(row).iter().filter_map(|link| wanted.take(&link.target)));
+        }
+        found
     }
 
     /// Every node that is here, in no order.

@@ -14,7 +14,7 @@ use crate::kinds::{About, Kind, Of, Relation};
 use crate::source::{Content, Payload, Refused, Source};
 use crate::{Id, hex};
 pub(crate) use compare::among;
-pub use compare::between;
+pub use compare::{between, follow};
 pub use graft::graft;
 pub use merge::{Decision, How, Merged, What, merge};
 pub use rewrite::{Rewritten, matched, rewrite};

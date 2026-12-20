@@ -52,9 +52,9 @@ pub fn dependency(source: &Source, id: Id) -> Option<Dependency> {
     Dependency::read(&bytes)
 }
 
-/// Every dependency of a source.
+/// Every dependency of a source, the lowest id first.
 pub fn dependencies(source: &Source) -> Vec<(Id, Dependency)> {
-    source.walk(source.root()).filter_map(|id| Some((id, dependency(source, id)?))).collect()
+    own::all(source, own::DEPENDENCY).into_iter().filter_map(|id| Some((id, dependency(source, id)?))).collect()
 }
 
 /// Which node elsewhere a node stands for, or `None` when it stands for none or doesn't say.
@@ -67,9 +67,9 @@ pub fn read(source: &Source, id: Id) -> Option<There> {
     (number <= Id::MOST).then(|| There { source, state, locator, node: Id::new(number) })
 }
 
-/// Every node that stands for one elsewhere.
+/// Every node that stands for one elsewhere, the lowest id first.
 pub fn all(source: &Source) -> Vec<(Id, There)> {
-    source.walk(source.root()).filter_map(|id| Some((id, read(source, id)?))).collect()
+    own::all(source, own::EXTERNAL).into_iter().filter_map(|id| Some((id, read(source, id)?))).collect()
 }
 
 /// The node of a dependency, made under `parent` when the source has none like it.

@@ -34,7 +34,7 @@ use std::fmt;
 
 pub use bytes::Corrupt;
 pub use kinds::{Kind, Kinds, Relation};
-pub use source::{Payload, Refused, Source};
+pub use source::{Moment, Payload, Refused, Source};
 
 /// Which source a source is: 16 bytes, made once when it is created.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]

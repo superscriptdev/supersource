@@ -172,6 +172,14 @@ pub fn kind(source: &Source, id: Id) -> u64 {
     identity.filter(|one| one.library == LIBRARY).map_or(0, |one| one.number)
 }
 
+/// Every node that has one of Supersource's own kinds, the lowest id first.
+pub fn all(source: &Source, number: u64) -> Vec<Id> {
+    let Some(kind) = source.kinds.find(Identity::new(LIBRARY, number)) else { return Vec::new() };
+    let mut all: Vec<Id> = source.of_kind(kind).collect();
+    all.sort_unstable();
+    all
+}
+
 /// What a node points at with one of Supersource's own relations, in order.
 pub fn targets(source: &Source, id: Id, relation: u64) -> impl Iterator<Item = Id> + '_ {
     let identity = Identity::new(LIBRARY, relation);

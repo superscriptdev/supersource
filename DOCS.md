@@ -330,6 +330,8 @@ through the tree:
 | `Source::column` | the values of a kind as one run of bytes, in the order of `of_kind`. There is one while they are all as long as each other |
 | `Incoming::of`, and `at` on that | what points at a node. It is worked out for the whole source at once, and `is_fresh` says whether the source changed since |
 | `Source::changed` | a number that rises when the node or anything under it changes |
+| `Source::now`, and `since` with that | the nodes that changed after a moment. It costs what changed, however large the source is |
+| `Source::led_to` | which of some nodes a reference still leads to |
 | `tree::hash` | whether two trees read the same, also in another run of the program and on another computer |
 
 A source of 529,000 nodes takes these times:
@@ -378,7 +380,7 @@ once, which takes 7 ms here, and adding through it takes 0.3 ms.
 ### Changes, undo and merging
 
 ```rust
-use supersource::change::{between, merge};
+use supersource::change::{between, follow, merge};
 use supersource::{Source, SourceId};
 
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -396,6 +398,12 @@ let back = step.apply(&mut here)?;
 back.apply(&mut here)?;
 assert!(between(&mut common, &here)?.is_empty());
 
+// A copy that is kept beside a source follows what is done to it.
+let (mut copy, since) = (here.clone(), here.now());
+here.set_payload(root, b"one two four")?;
+let made = follow(&mut copy, &here, since)?;
+assert_eq!(made.step.changes.len(), 1);
+
 // What both changed is in `decisions`, with what came of it.
 let merged = merge(&common, &ours, &theirs)?;
 assert_eq!(merged.source.children(root).len(), 2);
@@ -407,6 +415,9 @@ assert!(merged.decisions.is_empty());
 An editor keeps the steps it gets back as its undo. How many of them are one press of undo, and whose, is the editor's.
 A step names kinds by their place in the source it was made in, so it is for that source and for copies made since. Between others, the
 states are compared or merged.
+
+A program that keeps a copy beside a source it edits asks `follow` for the step instead. It looks at what changed since a moment and brings
+the copy up to the source, so the next step is found from there.
 
 Comparing matches nothing, since an id names the same node in both states. A text that changed is told word by word, a record field by
 field and a list item by item, so a small change of a large payload is a small step.

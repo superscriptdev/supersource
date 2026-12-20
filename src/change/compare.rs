@@ -1,10 +1,10 @@
 //! The step that makes one state of a source of another. There is nothing to match: an id names the same node in both.
 
 use super::regions::{Region, regions, rising};
-use super::{Change, Step};
+use super::{Change, Made, Step};
 use crate::kinds::units::{Body, Units};
 use crate::kinds::{Kind, Of, Reads};
-use crate::source::{Held, Payload, Refused, Source};
+use crate::source::{Held, Moment, Payload, Refused, Source};
 use crate::{Id, kinds::Adopted};
 use std::collections::{HashMap, HashSet};
 
@@ -27,31 +27,45 @@ pub fn between(before: &mut Source, after: &Source) -> Result<Step, Refused> {
         return Err(Refused(format!("these are two sources, {} and {}, and no states of one", before.id, after.id)));
     }
     let adopted = before.kinds.adopt(&after.kinds);
-    let mut run = Run { now: before.clone(), after, adopted, units: HashMap::new(), changes: Vec::new() };
-    run.descriptions(before)?;
-    if run.now.root().is_some() && run.now.root() != after.root() {
-        run.make(Change::Delete { id: run.now.root() })?;
-    }
-    if after.root().is_some() {
-        if run.now.root().is_none() {
-            run.add(after.root(), Id::NONE, 0)?;
-        }
-        // Each comes after the node it lies in, whose place above it is settled by then, so no move puts a node into itself.
-        for id in after.walk(after.root()) {
-            run.node(id)?;
-            run.children(id)?;
-        }
-        run.deletes()?;
-    }
+    let mut now = before.clone();
+    let mut run = Run::new(&mut now, after, adopted);
+    run.descriptions(&mut before.kinds)?;
+    run.whole()?;
     Ok(Step { changes: run.changes })
+}
+
+/// Brings a copy up to the source it was made of, and answers the step that did it with the one that takes it back. The copy and the
+/// source were the same at the moment `since`, so what changed after it is all that is looked at, however large the source is. When the
+/// moment is of another source, the two are compared whole.
+pub fn follow(copy: &mut Source, source: &Source, since: Moment) -> Result<Made, Refused> {
+    whole(copy, "the copy")?;
+    whole(source, "the source")?;
+    let changed = source.since(since).filter(|_| copy.root() == source.root());
+    let adopted = copy.kinds.adopt(&source.kinds);
+    let mut kinds = copy.kinds.clone();
+    let mut run = Run::new(copy, source, adopted);
+    let made = run.descriptions(&mut kinds).and_then(|_| match changed {
+        Some(changed) => run.nodes(&changed),
+        None => run.whole(),
+    });
+    let (changes, back) = (run.changes, run.back);
+    let back: Vec<Change> = back.into_iter().rev().flatten().collect();
+    if let Err(why) = made {
+        for change in back {
+            change.apply(copy).expect("what takes a change back can be made right after it");
+        }
+        return Err(why);
+    }
+    Ok(Made { step: Step { changes }, back: Step { changes: back } })
 }
 
 /// The step between two states that differ in some nodes alone. `ids` has each of those after the node it lies in, and `gone` has
 /// those the second state has no more, without what was under them.
 pub(crate) fn among(before: &mut Source, after: &Source, ids: &[Id], gone: &[Id]) -> Result<Step, Refused> {
     let adopted = before.kinds.adopt(&after.kinds);
-    let mut run = Run { now: before.clone(), after, adopted, units: HashMap::new(), changes: Vec::new() };
-    run.descriptions(before)?;
+    let mut now = before.clone();
+    let mut run = Run::new(&mut now, after, adopted);
+    run.descriptions(&mut before.kinds)?;
     for &id in ids {
         run.node(id)?;
         run.children(id)?;
@@ -62,35 +76,72 @@ pub(crate) fn among(before: &mut Source, after: &Source, ids: &[Id], gone: &[Id]
 
 struct Run<'a> {
     /// The first state with the changes so far made in it.
-    now: Source,
+    now: &'a mut Source,
     after: &'a Source,
     adopted: Adopted,
     units: HashMap<Kind, Option<Units>>,
     changes: Vec<Change>,
+    /// What takes each of them back.
+    back: Vec<Vec<Change>>,
 }
 
-impl Run<'_> {
+impl<'a> Run<'a> {
+    fn new(now: &'a mut Source, after: &'a Source, adopted: Adopted) -> Run<'a> {
+        Run { now, after, adopted, units: HashMap::new(), changes: Vec::new(), back: Vec::new() }
+    }
+
     fn make(&mut self, change: Change) -> Result<(), Refused> {
-        change.apply(&mut self.now)?;
+        self.back.push(change.apply(self.now)?);
         self.changes.push(change);
         Ok(())
     }
 
+    fn whole(&mut self) -> Result<(), Refused> {
+        let after = self.after;
+if self.now.root().is_some() && self.now.root() != after.root() {
+            self.make(Change::Delete { id: self.now.root() })?;
+        }
+        if after.root().is_none() {
+            return Ok(());
+        }
+        if self.now.root().is_none() {
+            self.add(after.root(), Id::NONE, 0)?;
+        }
+        // Each comes after the node it lies in, whose place above it is settled by then, so no move puts a node into itself.
+        for id in after.walk(after.root()) {
+            self.node(id)?;
+            self.children(id)?;
+        }
+        let all: Vec<Id> = self.now.ids().collect();
+        self.deletes(&all)
+    }
+
+    /// The same where these are all that changed, each after the node it lies in.
+    fn nodes(&mut self, changed: &[Id]) -> Result<(), Refused> {
+        // What went lay in one of them.
+        let held: Vec<Id> = changed.iter().flat_map(|&id| self.now.children(id)).filter(|&id| self.after.kind(id).is_none()).collect();
+        for &id in changed {
+            self.node(id)?;
+            self.children(id)?;
+        }
+        self.deletes(&held)
+    }
+
     /// What the second state says of a kind that both have, where it says something else.
-    fn descriptions(&mut self, before: &mut Source) -> Result<(), Refused> {
+    fn descriptions(&mut self, names: &mut crate::Kinds) -> Result<(), Refused> {
+        let mut says = Vec::new();
         let kinds = self.adopted.kinds.iter().map(|&kind| Of::Kind(kind)).zip(self.after.kinds.kinds());
         let relations = self.adopted.relations.iter().map(|&one| Of::Relation(one)).zip(self.after.kinds.relations());
         for (of, about) in kinds.chain(relations) {
-            if !says_more(&before.kinds, of, &self.after.kinds, about) {
-                continue;
+            if says_more(names, of, &self.after.kinds, about) {
+                let about = names.adopt_about(&self.after.kinds, about);
+                says.push(Change::Say { of, about: Box::new(about) });
             }
-            let about = before.kinds.adopt_about(&self.after.kinds, about);
-            self.changes.push(Change::Say { of, about: Box::new(about) });
         }
-        if !self.changes.is_empty() {
-            self.now.kinds = before.kinds.clone();
+        if !says.is_empty() {
+            self.now.kinds = names.clone();
         }
-        self.changes.iter().try_for_each(|change| change.apply(&mut self.now).map(drop))
+        says.into_iter().try_for_each(|change| self.make(change))
     }
 
     fn kind(&self, id: Id) -> Kind {
@@ -175,22 +226,22 @@ impl Run<'_> {
         }
         let wanted: Vec<Id> = after.children(parent).collect();
         let kinds: HashMap<Id, Kind> = wanted.iter().map(|&id| (id, self.kind(id))).collect();
-        let changes = &mut self.changes;
-        arrange(&mut self.now, parent, &wanted, &mut |now, id, place| {
+        let (changes, back) = (&mut self.changes, &mut self.back);
+        arrange(self.now, parent, &wanted, &mut |now, id, place| {
             let change = if now.kind(id).is_some() {
                 Change::Move { id, parent, place }
             } else {
                 Change::Add { id, parent, place, kind: kinds[&id], payload: after.payload(id).own() }
             };
-            change.apply(now)?;
+            back.push(change.apply(now)?);
             changes.push(change);
             Ok(())
         })
     }
 
     /// What the second state does not have. Everything it keeps has been moved out by now.
-    fn deletes(&mut self) -> Result<(), Refused> {
-        let gone: Vec<Id> = (self.now.ids())
+    fn deletes(&mut self, among: &[Id]) -> Result<(), Refused> {
+        let gone: Vec<Id> = (among.iter().copied())
             .filter(|&id| self.after.held(id) == Held::Gone && self.after.held(self.now.parent(id)) == Held::Here)
             .collect();
         gone.into_iter().try_for_each(|id| self.make(Change::Delete { id }))

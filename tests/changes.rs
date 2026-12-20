@@ -3,7 +3,7 @@
 mod common;
 
 use common::{BYTES, ByHand, Chance, FOLDER, PLACE, TAG, edit, empty, made, same};
-use supersource::change::{Change, between, graft};
+use supersource::change::{Change, between, follow, graft};
 use supersource::kinds::shape::{Field, Number, Record, Shape, Type};
 use supersource::kinds::{Identity, Of, Reads, facts};
 use supersource::{Id, Relation, Source, SourceId, file, file::state, tree};
@@ -27,6 +27,34 @@ fn the_step_between_two_states_makes_the_second_and_takes_itself_back() {
         again.apply(&mut first).unwrap();
         same(&first, &after);
         assert!(between(&mut first, &second).unwrap().is_empty());
+    }
+}
+
+/// A copy is brought up to its source by looking at what changed alone, as often as somebody asks.
+#[test]
+fn a_copy_follows_its_source() {
+    let mut chance = Chance::new(17);
+    for turn in 0..60 {
+        let (mut source, mut hand) = made(20 + turn * 3, &mut chance);
+        let mut copy = source.clone();
+        for count in [1, 0, 5, 60, 200] {
+            let (since, before) = (source.now(), hand.clone());
+            let states = (file::state(&source).unwrap(), copy.next_id());
+            edit(&mut source, &mut hand, &mut chance, count);
+            let changed = source.since(since).unwrap();
+            assert!(count > 0 || changed.is_empty());
+            let now = file::state(&source).unwrap();
+            let whole = between(&mut copy.clone(), &source).unwrap();
+            let made = follow(&mut copy, &source, since).unwrap();
+            assert_eq!(made.step.changes.len(), whole.changes.len());
+            same(&copy, &hand);
+            assert_eq!(file::state(&copy).unwrap(), now);
+            let mut other = copy.clone();
+            made.back.apply(&mut other).unwrap();
+            same(&other, &before);
+            assert_eq!(file::state(&other).unwrap(), states.0);
+            assert!(other.since(since).is_none(), "a copy has moments of its own");
+        }
     }
 }
 
