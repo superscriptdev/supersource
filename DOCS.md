@@ -309,7 +309,7 @@ text::cat(&shelf, root, Show::default(), &mut |line| println!("{line}"))?;
 
 | Module | Has |
 |---|---|
-| `source` | `Source`: the nodes, [finding them](#finding-nodes), and the edits that are refused or made whole. `Incoming`: what points at each node |
+| `source` | `Source`: the nodes, [finding them](#finding-nodes), its [states](#states), and the edits that are refused or made whole. `Incoming`: what points at each node |
 | `kinds` | `Kinds`: the kinds and relations of a source with what each says, the records and enums they point at (`Shape` is either), and a payload put from one record into another |
 | `records` | the records, enums and kinds that some nodes declare, the nodes that declare them, and a source whose payloads are put into a changed declaration |
 | `file` | `File`: opening, saving, compacting, copies that hold some chunks, and the files of other programs |
@@ -373,9 +373,25 @@ A scene of 100,000 entities, each with a place, a motion, a health and a team:
 | the place and the motion of every entity, through the tree | 5.7 ms |
 | adding motion to place, over their columns | 0.07 ms, and 0.5 ms to say that every place changed |
 | a copy of the four columns, for a run that leaves the source as it is | 0.6 ms |
+| a [state](#states) of the whole scene, for a run on another thread | 0.08 ms |
+| adding a node, changing a place and deleting the node, the first time after a state | 0.3 ms |
+| a clone of the source | 6 ms |
 
 After a source is read, the columns of two kinds are in one order where every entity has both. Elsewhere a program makes a list of the pairs
 once, which takes 7 ms here, and adding through it takes 0.3 ms.
+
+### States
+
+`Source::state` answers the source as it is at that moment, as a source of its own. The two share their tables, so a state costs next to
+nothing however large the source is. Whichever of them is changed afterwards copies what its change writes: the 32 KiB of a table that hold
+a row, the list of children it adds to, the place of a value. The values of a kind that are all as long as each other lie in one run, so
+the first change to one of them after a state copies the values of that kind. Nothing done to one reaches the other, and a state of a state
+is one more of the same.
+
+A state is `Send` and `Sync`. Another thread reads it while the source is edited, and the source reads as fast while states of it are
+held. Once every state is let go of, the next change puts the source's tables back into one run each.
+
+`clone` copies every table, for a program that wants a source that shares nothing.
 
 ### Changes, undo and merging
 
@@ -393,13 +409,13 @@ use supersource::{Source, SourceId};
 # theirs.add_last(root, kind, b"from them")?;
 // A step makes one state of another, and answers the step that takes it back.
 let step = between(&mut common, &ours)?;
-let mut here = common.clone();
+let mut here = common.state();
 let back = step.apply(&mut here)?;
 back.apply(&mut here)?;
 assert!(between(&mut common, &here)?.is_empty());
 
 // A copy that is kept beside a source follows what is done to it.
-let (mut copy, since) = (here.clone(), here.now());
+let (mut copy, since) = (here.state(), here.now());
 here.set_payload(root, b"one two four")?;
 let made = follow(&mut copy, &here, since)?;
 assert_eq!(made.step.changes.len(), 1);

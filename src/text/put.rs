@@ -311,11 +311,11 @@ fn make(after: &mut Source, entries: &mut [Entry], edges: &[Vec<Edge>]) -> Resul
                 after.delete(id).map_err(|why| Wrong { line: entry.line, why: why.0 })?;
                 gone.push(id);
             }
-            after.order_children(entry.id, &said);
+            after.order_children(entry.id, &said).map_err(|why| Wrong { line: entry.line, why: why.0 })?;
             continue;
         };
         let order: Vec<Id> = said[..first].iter().chain(&left).chain(&said[first..]).copied().collect();
-        after.order_children(entry.id, &order);
+        after.order_children(entry.id, &order).map_err(|why| Wrong { line: entry.line, why: why.0 })?;
     }
     let names: HashMap<&str, Id> = entries.iter().filter_map(|entry| Some((entry.name?, entry.id))).collect();
     for (entry, edges) in entries.iter().zip(edges) {

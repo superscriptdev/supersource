@@ -105,6 +105,114 @@ fn what_can_not_be_done_is_refused_and_changes_nothing() {
     same(&source, &hand);
 }
 
+/// States of a source, each with the nodes it should read as, while the source and the states are changed in every way.
+#[test]
+fn a_state_reads_as_the_source_did_whatever_is_done_to_either() {
+    for start in 0..4 {
+        let mut chance = Chance::new(100 + start);
+        let (mut source, mut hand) = made(1500, &mut chance);
+        let mut held: Vec<(Source, ByHand, String)> = Vec::new();
+        for round in 0..12 {
+            held.push((source.state(), hand.clone(), source.kinds.kind(PLACE).name.clone()));
+            edit(&mut source, &mut hand, &mut chance, 150);
+            match round % 4 {
+                1 => source.tidy().unwrap(),
+                2 => {
+                    // A source in order has its records as one run while they are as long as each other, and a program may
+                    // change them all at once.
+                    source.tidy().unwrap();
+                    if let Some((_, values)) = source.column_mut(PLACE) {
+                        values.fill(round as u8);
+                        for node in hand.0.values_mut().filter(|node| node.kind == PLACE.0) {
+                            node.payload = vec![round as u8; node.payload.len()];
+                        }
+                    }
+                }
+                3 => {
+                    let renamed = format!("place {round}");
+                    let (facts, reads) = (source.kinds.kind(PLACE).facts, source.kinds.kind(PLACE).reads);
+                    source.say(supersource::kinds::Of::Kind(PLACE), &renamed, facts, reads);
+                    // A state that is changed leaves the source and the other states as they are, and a state of it does too.
+                    let (state, was, name) = held.iter_mut().nth(round % 3).unwrap();
+                    let of_it = (state.state(), was.clone(), name.clone());
+                    edit(state, was, &mut chance, 50);
+                    held.push(of_it);
+                }
+                _ => {}
+            }
+            same(&source, &hand);
+            if round % 5 == 4 {
+                held.remove(1);
+            }
+            for (state, was, name) in &held {
+                same(state, was);
+                assert_eq!(&state.kinds.kind(PLACE).name, name);
+            }
+        }
+        assert_ne!(held[0].0.kinds.kind(PLACE).name, source.kinds.kind(PLACE).name);
+    }
+}
+
+#[test]
+fn a_state_is_read_on_another_thread_while_the_source_changes() {
+    fn shared_between_threads<T: Send + Sync>(_: &T) {}
+    let mut chance = Chance::new(7);
+    let (mut source, mut hand) = made(4000, &mut chance);
+    let (state, was) = (source.state(), hand.clone());
+    shared_between_threads(&state);
+    std::thread::scope(|scope| {
+        let reader = scope.spawn(|| (0..10).for_each(|_| same(&state, &was)));
+        for round in 0..10 {
+            edit(&mut source, &mut hand, &mut chance, 200);
+            if round == 5 {
+                source.tidy().unwrap();
+            }
+        }
+        reader.join().unwrap();
+    });
+    same(&source, &hand);
+    same(&state, &was);
+}
+
+/// A state of a large source, and a change to the source after it, cost what the change touches. Going through every node once
+/// is the measure of its size.
+#[test]
+fn a_state_and_an_edit_cost_what_the_edit_touches_whatever_the_size() {
+    let fastest = |times: usize, mut run: Box<dyn FnMut() + '_>| {
+        (0..times)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                run();
+                start.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    let mut source = empty(1);
+    let root = source.root();
+    let groups: Vec<Id> = (0..500).map(|_| source.add_last(root, FOLDER, b"group").unwrap()).collect();
+    for at in 0..400_000 {
+        source.add_last(groups[at % 500], FOLDER, format!("node {at}").as_bytes()).unwrap();
+    }
+    let some = source.children(groups[7]).nth(300).unwrap();
+    let was = source.payload(some).to_vec().unwrap();
+    let whole = fastest(5, Box::new(|| assert!(source.walk(root).map(|id| source.payload(id).len()).sum::<u64>() > 0)));
+    let mut held = Vec::new();
+    let edited = fastest(
+        9,
+        Box::new(|| {
+            held.push(source.state());
+            source.set_payload(some, b"changed").unwrap();
+            source.add_last(groups[300], TAG, b"").unwrap();
+            source.connect(some, 0, supersource::Relation(0), root, b"why").unwrap();
+        }),
+    );
+    assert!(edited * 20 < whole, "a state and three edits took {edited:?}, and going through the source {whole:?}");
+    assert_eq!(held[0].payload(some).to_vec().unwrap(), was);
+    assert!(held[1..].iter().all(|one| one.payload(some).to_vec().unwrap() == b"changed"));
+    assert!(held.iter().zip(1..).all(|(one, added)| one.children(groups[300]).len() == 800 + added - 1));
+}
+
 #[test]
 fn the_caller_says_where_new_numbers_start() {
     let mut source = empty(1);

@@ -11,6 +11,7 @@ pub mod column;
 mod ids;
 mod incoming;
 mod large;
+mod shared;
 
 use crate::kinds::{Kind, Kinds, Of, Reads, Relation};
 use crate::{Id, SourceId};
@@ -20,8 +21,10 @@ pub(crate) use ids::NO_ROW;
 pub use incoming::Incoming;
 pub(crate) use large::PayloadChunk;
 pub use large::{Large, Lost};
+use shared::Shared;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::sync::Arc;
 
 /// A payload longer than this is kept in chunks.
 pub const LARGE: usize = 1 << 16;
@@ -233,18 +236,18 @@ pub struct Source {
     pub kinds: Kinds,
     pub(crate) root: Id,
     pub(crate) next: u64,
-    pub(crate) rows: Vec<Row>,
-    pub(crate) ids: Vec<Id>,
+    pub(crate) rows: Shared<Row>,
+    pub(crate) ids: Shared<Id>,
     /// When each row, or anything under it, last changed, by the source's own count of changes.
-    pub(crate) changed: Vec<u32>,
+    pub(crate) changed: Shared<u32>,
     pub(crate) clock: u32,
     by_id: Ids,
-    unused: Vec<u32>,
-    children: Vec<u32>,
-    links: Vec<Link>,
-    data: Vec<u8>,
+    unused: Shared<u32>,
+    children: Shared<u32>,
+    links: Shared<Link>,
+    data: Shared<u8>,
     columns: Vec<Column>,
-    large: Vec<Large>,
+    large: Arc<Vec<Large>>,
     pub(crate) unread: Unread,
 }
 
@@ -257,17 +260,17 @@ impl Source {
             kinds: Kinds::default(),
             root: Id::NONE,
             next: 0,
-            rows: Vec::new(),
-            ids: Vec::new(),
-            changed: Vec::new(),
+            rows: Shared::new(),
+            ids: Shared::new(),
+            changed: Shared::new(),
             clock: 0,
             by_id: Ids::default(),
-            unused: Vec::new(),
-            children: Vec::new(),
-            links: Vec::new(),
-            data: Vec::new(),
+            unused: Shared::new(),
+            children: Shared::new(),
+            links: Shared::new(),
+            data: Shared::new(),
             columns: Vec::new(),
-            large: Vec::new(),
+            large: Arc::new(Vec::new()),
             unread: Unread::default(),
         }
     }
@@ -302,6 +305,7 @@ impl Source {
         Ok(())
     }
 
+    #[inline]
     pub fn held(&self, id: Id) -> Held {
         match self.row(id) {
             NO_ROW if id.is_some() && self.unread.chunk_of(id).is_some() => Held::NotRead,
@@ -311,49 +315,58 @@ impl Source {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     pub(crate) fn row(&self, id: Id) -> u32 {
         if id.is_none() { NO_ROW } else { self.by_id.row(id.number()) }
     }
 
+    #[inline(always)]
     fn here(&self, id: Id) -> Option<&Row> {
         self.rows.get(self.row(id) as usize)
     }
 
     /// The node's kind, or `None` when there is no such node here. A node whose chunk is not read yet has one.
+    #[inline]
     pub fn kind(&self, id: Id) -> Option<Kind> {
         self.here(id).map(|row| row.kind)
     }
 
     /// The node it lies in, or none for the root and for a node that is not here.
+    #[inline]
     pub fn parent(&self, id: Id) -> Id {
         self.here(id).map_or(Id::NONE, |row| self.id_at(row.parent))
     }
 
+    #[inline]
     pub(crate) fn id_at(&self, row: u32) -> Id {
         self.ids.get(row as usize).copied().unwrap_or(Id::NONE)
     }
 
+    #[inline]
     pub(crate) fn child_rows(&self, row: u32) -> &[u32] {
         let row = &self.rows[row as usize];
-        &self.children[row.child as usize..][..row.children as usize]
+        self.children.run(row.child as usize, row.children as usize)
     }
 
+    #[inline]
     pub fn children(&self, id: Id) -> impl ExactSizeIterator<Item = Id> + '_ {
         let row = self.row(id);
         let rows = if row == NO_ROW { &[] } else { self.child_rows(row) };
         rows.iter().map(|&row| self.ids[row as usize])
     }
 
+    #[inline]
     pub(crate) fn link_run(&self, row: u32) -> &[Link] {
         let row = &self.rows[row as usize];
-        &self.links[row.link as usize..][..row.links as usize]
+        self.links.run(row.link as usize, row.links as usize)
     }
 
+    #[inline]
     pub(crate) fn data_of(&self, link: &Link) -> &[u8] {
-        &self.data[link.data as usize..][..link.length as usize]
+        self.data.run(link.data as usize, link.length as usize)
     }
 
+    #[inline]
     pub fn references(&self, id: Id) -> impl ExactSizeIterator<Item = Reference<'_>> + '_ {
         let row = self.row(id);
         let links = if row == NO_ROW { &[] } else { self.link_run(row) };
@@ -361,11 +374,13 @@ impl Source {
     }
 
     /// The node's payload. A node that is not here has an empty one.
+    #[inline]
     pub fn payload(&self, id: Id) -> Payload<'_> {
         let row = self.row(id);
         if row == NO_ROW { Payload::Small(&[]) } else { self.payload_at(row) }
     }
 
+    #[inline]
     pub(crate) fn payload_at(&self, row: u32) -> Payload<'_> {
         let row = &self.rows[row as usize];
         if row.flags & (flag::APART | flag::LARGE) == 0 {
@@ -387,6 +402,7 @@ impl Source {
         !self.large.is_empty()
     }
 
+    #[inline]
     pub(crate) fn is_apart(&self, row: u32) -> bool {
         self.rows[row as usize].flags & flag::APART != 0
     }
@@ -409,8 +425,8 @@ impl Source {
 
     /// Every node of a kind, in the order of its column.
     pub fn of_kind(&self, kind: Kind) -> impl Iterator<Item = Id> + '_ {
-        let rows = self.columns.get(kind.0 as usize).map_or(&[][..], |column| &column.rows);
-        rows.iter().filter(|&&row| row != NO_ROW).map(|&row| self.ids[row as usize])
+        let rows = self.columns.get(kind.0 as usize).into_iter().flat_map(|column| column.rows.iter());
+        rows.filter(|&&row| row != NO_ROW).map(|&row| self.ids[row as usize])
     }
 
     /// A kind's values as one run of bytes, with how long each is, in the order of [`Source::of_kind`]. There is one while
@@ -516,13 +532,43 @@ impl Source {
         Walk { source: self, left: if row == NO_ROW { Vec::new() } else { vec![row] } }
     }
 
-    /// The bytes of memory the tables take, without the payload chunks.
+    /// The source as it is now, as a state that goes on apart from it. The two share their tables, so a state costs next to
+    /// nothing whatever the size of the source. Whichever of them is changed after copies the pages its change writes, and
+    /// nothing done to one reaches the other. A state is read on any thread while this source is changed on its own.
+    ///
+    /// A clone is a copy of every table.
+    pub fn state(&mut self) -> Source {
+        Source {
+            tag: Tag::new(),
+            id: self.id,
+            kinds: self.kinds.clone(),
+            root: self.root,
+            next: self.next,
+            rows: self.rows.share(),
+            ids: self.ids.share(),
+            changed: self.changed.share(),
+            clock: self.clock,
+            by_id: self.by_id.share(),
+            unused: self.unused.share(),
+            children: self.children.share(),
+            links: self.links.share(),
+            data: self.data.share(),
+            columns: self.columns.iter_mut().map(Column::share).collect(),
+            large: self.large.clone(),
+            unread: self.unread.clone(),
+        }
+    }
+
+    /// The bytes of memory the tables take, without the payload chunks. What a source shares with its states is counted in
+    /// each.
     pub fn memory(&self) -> usize {
-        self.rows.capacity() * size_of::<Row>()
-            + self.ids.capacity() * size_of::<Id>()
-            + (self.changed.capacity() + self.unused.capacity() + self.children.capacity()) * 4
-            + self.links.capacity() * size_of::<Link>()
-            + self.data.capacity()
+        self.rows.memory()
+            + self.ids.memory()
+            + self.changed.memory()
+            + self.unused.memory()
+            + self.children.memory()
+            + self.links.memory()
+            + self.data.memory()
             + self.by_id.memory()
             + self.columns.iter().map(Column::memory).sum::<usize>()
     }
@@ -585,8 +631,8 @@ impl Source {
             self.root = Id::NONE;
             self.clock += 1;
         } else {
+            self.take_child(parent, top)?;
             self.touch(parent);
-            self.take_child(parent, top);
         }
         for row in under {
             self.drop_payload(row);
@@ -612,8 +658,8 @@ impl Source {
         if before == NO_ROW {
             refuse!("{id} is the root");
         }
+        self.take_child(before, row)?;
         self.touch(before);
-        self.take_child(before, row);
         self.rows[row as usize].parent = under;
         self.insert_child(under, place, row)?;
         self.touch(row);
@@ -643,7 +689,7 @@ impl Source {
         if let Some(large) = in_chunks(payload) {
             if flags & flag::LARGE != 0 {
                 let at = self.large_at(&self.rows[row as usize]);
-                self.large[at] = large;
+                Arc::make_mut(&mut self.large)[at] = large;
             } else {
                 let at = self.keep_large(large);
                 self.columns[kind.0 as usize].set(slot, &at).map_err(|_| full())?;
@@ -652,7 +698,7 @@ impl Source {
         } else if let Payload::Small(bytes) = payload {
             if flags & flag::LARGE != 0 {
                 let at = self.large_at(&self.rows[row as usize]);
-                self.large[at] = Large::default();
+                Arc::make_mut(&mut self.large)[at] = Large::default();
                 self.rows[row as usize].flags &= !flag::LARGE;
             }
             self.columns[kind.0 as usize].set(slot, bytes).map_err(|_| full())?;
@@ -677,7 +723,7 @@ impl Source {
             }
             Payload::Large(_) if length - count + bytes.len() as u64 > LARGE as u64 => {
                 let large = self.large_at(&self.rows[row as usize]);
-                self.large[large].splice(at, count, bytes).map_err(|lost| Refused(lost.to_string()))?;
+                Arc::make_mut(&mut self.large)[large].splice(at, count, bytes).map_err(|lost| Refused(lost.to_string()))?;
                 self.touch(row);
                 return Ok(());
             }
@@ -698,8 +744,9 @@ impl Source {
         let Row { link: start, links, flags, .. } = self.rows[row as usize];
         let start = with_room(&mut self.links, start, links, flags & flag::LINKS_TIGHT != 0, link)?;
         let place = place.min(links as usize);
-        self.links[start as usize + place..=start as usize + links as usize].rotate_right(1);
-        self.links[start as usize + place] = link;
+        let run = self.links.run_mut(start as usize, links as usize + 1);
+        run[place..].rotate_right(1);
+        run[place] = link;
         let row_ = &mut self.rows[row as usize];
         (row_.link, row_.links) = (start, links + 1);
         row_.flags &= !flag::LINKS_TIGHT;
@@ -709,12 +756,13 @@ impl Source {
 
     pub fn disconnect(&mut self, id: Id, place: usize) -> Result<(), Refused> {
         let row = self.to_edit(id)?;
-        let Row { link, links, .. } = self.rows[row as usize];
+        let Row { link, links, flags, .. } = self.rows[row as usize];
         if place >= links as usize {
             refuse!("{id} has {links} references and none at {place}");
         }
-        self.links[link as usize + place..(link + links) as usize].rotate_left(1);
-        self.rows[row as usize].links -= 1;
+        let link = own_run(&mut self.links, link, links, flags & flag::LINKS_TIGHT != 0)?;
+        self.links.run_mut(link as usize, links as usize)[place..].rotate_left(1);
+        (self.rows[row as usize].link, self.rows[row as usize].links) = (link, links - 1);
         self.touch(row);
         Ok(())
     }
@@ -732,18 +780,40 @@ impl Source {
     /// Says that a row changed, and everything it lies in with it.
     pub(crate) fn touch(&mut self, mut row: u32) {
         self.clock += 1;
+        let clock = self.clock;
+        // As two runs, while nothing else holds them, so the loop keeps where they lie.
+        if let (Some(changed), Some(rows)) = (self.changed.alone_mut(), self.rows.as_slice()) {
+            while row != NO_ROW {
+                changed[row as usize] = clock;
+                row = rows[row as usize].parent;
+            }
+            return;
+        }
         while row != NO_ROW {
-            self.changed[row as usize] = self.clock;
+            self.changed[row as usize] = clock;
             row = self.rows[row as usize].parent;
         }
     }
 
     fn touch_kind(&mut self, kind: Kind) {
         self.clock += 1;
-        for at in 0..self.columns.get(kind.0 as usize).map_or(0, |column| column.rows.len()) {
-            let mut row = self.columns[kind.0 as usize].rows[at];
-            while row != NO_ROW && self.changed[row as usize] != self.clock {
-                self.changed[row as usize] = self.clock;
+        let clock = self.clock;
+        let Some(column) = self.columns.get(kind.0 as usize) else { return };
+        // Each row and what it lies in, up to one that this change reached already.
+        if let (Some(changed), Some(rows)) = (self.changed.alone_mut(), self.rows.as_slice()) {
+            for piece in column.rows.pieces() {
+                for &(mut row) in piece {
+                    while row != NO_ROW && changed[row as usize] != clock {
+                        changed[row as usize] = clock;
+                        row = rows[row as usize].parent;
+                    }
+                }
+            }
+            return;
+        }
+        for &(mut row) in column.rows.iter() {
+            while row != NO_ROW && self.changed[row as usize] != clock {
+                self.changed[row as usize] = clock;
                 row = self.rows[row as usize].parent;
             }
         }
@@ -759,7 +829,7 @@ impl Source {
     }
 
     fn keep_large(&mut self, large: Large) -> [u8; 4] {
-        self.large.push(large);
+        Arc::make_mut(&mut self.large).push(large);
         (self.large.len() as u32 - 1).to_le_bytes()
     }
 
@@ -767,7 +837,7 @@ impl Source {
         let Row { kind, slot, flags, .. } = self.rows[row as usize];
         if flags & flag::LARGE != 0 {
             let at = self.large_at(&self.rows[row as usize]);
-            self.large[at] = Large::default();
+            Arc::make_mut(&mut self.large)[at] = Large::default();
         }
         self.columns[kind.0 as usize].remove(slot);
     }
@@ -817,20 +887,23 @@ impl Source {
         let Row { child, children, flags, .. } = self.rows[under as usize];
         let start = with_room(&mut self.children, child, children, flags & flag::CHILDREN_TIGHT != 0, row)?;
         let place = place.min(children as usize);
-        self.children[start as usize + place..=(start + children) as usize].rotate_right(1);
-        self.children[start as usize + place] = row;
+        let run = self.children.run_mut(start as usize, children as usize + 1);
+        run[place..].rotate_right(1);
+        run[place] = row;
         let parent = &mut self.rows[under as usize];
         (parent.child, parent.children) = (start, children + 1);
         parent.flags &= !flag::CHILDREN_TIGHT;
         Ok(())
     }
 
-    fn take_child(&mut self, parent: u32, row: u32) {
-        let Row { child, children, .. } = self.rows[parent as usize];
-        let run = &mut self.children[child as usize..(child + children) as usize];
+    fn take_child(&mut self, parent: u32, row: u32) -> Result<(), Refused> {
+        let Row { child, children, flags, .. } = self.rows[parent as usize];
+        let child = own_run(&mut self.children, child, children, flags & flag::CHILDREN_TIGHT != 0)?;
+        let run = self.children.run_mut(child as usize, children as usize);
         let at = run.iter().position(|&one| one == row).expect("a node lies among its parent's children");
         run[at..].rotate_left(1);
-        self.rows[parent as usize].children -= 1;
+        (self.rows[parent as usize].child, self.rows[parent as usize].children) = (child, children - 1);
+        Ok(())
     }
 
     fn link(&mut self, relation: Relation, target: Id, data: &[u8]) -> Result<Link, Refused> {
@@ -886,11 +959,15 @@ impl Source {
     }
 
     /// Puts the children of a node in another order. `order` has each of them once.
-    pub(crate) fn order_children(&mut self, id: Id, order: &[Id]) {
+    pub(crate) fn order_children(&mut self, id: Id, order: &[Id]) -> Result<(), Refused> {
         let order: Vec<u32> = order.iter().map(|&child| self.row(child)).collect();
-        let Row { child, children, .. } = self.rows[self.row(id) as usize];
-        self.children[child as usize..][..children as usize].copy_from_slice(&order);
-        self.touch(self.row(id));
+        let row = self.row(id);
+        let Row { child, children, flags, .. } = self.rows[row as usize];
+        let child = own_run(&mut self.children, child, children, flags & flag::CHILDREN_TIGHT != 0)?;
+        self.children.run_mut(child as usize, children as usize).copy_from_slice(&order);
+        self.rows[row as usize].child = child;
+        self.touch(row);
+        Ok(())
     }
 
     pub(crate) fn set_children(&mut self, row: u32, children: &[u32]) -> Result<(), Refused> {
@@ -1006,18 +1083,33 @@ fn full() -> Refused {
     Refused("the values of one kind take 32 GiB at most".into())
 }
 
-/// Makes sure a run has room for one more at its end, and answers where it starts now. A run that grew holds as many as
-/// the power of two it lies under, so its count says what room it has.
-fn with_room<T: Copy>(all: &mut Vec<T>, start: u32, count: u32, tight: bool, blank: T) -> Result<u32, Refused> {
-    if count > 0 && !tight && !count.is_power_of_two() {
+/// Makes sure a run has room for one more at its end, and that no state shares it, and answers where it starts now. A run
+/// that grew holds as many as the power of two it lies under, so its count says what room it has.
+fn with_room<T: Copy>(all: &mut Shared<T>, start: u32, count: u32, tight: bool, blank: T) -> Result<u32, Refused> {
+    if count > 0 && !tight && !count.is_power_of_two() && all.owns(start as usize) {
         return Ok(start);
     }
-    let (at, room) = (all.len(), (count + 1).next_power_of_two() as usize);
-    if at + room > u32::MAX as usize {
+    moved(all, start, count, (count + 1).next_power_of_two(), blank)
+}
+
+/// Makes sure that no state shares a run, so it can be written in place, and answers where it starts now. A run that a state
+/// shares is copied to the end with the room it had.
+fn own_run<T: Copy>(all: &mut Shared<T>, start: u32, count: u32, tight: bool) -> Result<u32, Refused> {
+    if count == 0 || all.owns(start as usize) {
+        return Ok(start);
+    }
+    let blank = all[start as usize];
+    moved(all, start, count, if tight { count } else { count.next_power_of_two() }, blank)
+}
+
+/// A copy of a run at the end, with room for `room`.
+fn moved<T: Copy>(all: &mut Shared<T>, start: u32, count: u32, room: u32, blank: T) -> Result<u32, Refused> {
+    let at = all.len();
+    if at + room as usize > u32::MAX as usize {
         refuse!("a source's lists take more room than there is");
     }
-    all.extend_from_within(start as usize..(start + count) as usize);
-    all.resize(at + room, blank);
+    all.extend_from_within(start as usize, count as usize);
+    all.resize(at + room as usize, blank);
     Ok(at as u32)
 }
 

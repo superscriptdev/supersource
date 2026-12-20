@@ -5,23 +5,31 @@
 
 pub const NO_ROW: u32 = u32::MAX;
 
+use super::shared::Shared;
+
 const PAGE: u64 = 64;
 const EMPTY: u64 = u64::MAX;
 
 #[derive(Clone)]
 pub struct Ids {
     /// Where each of the first pages is, or `NO_ROW`.
-    near: Vec<u32>,
+    near: Shared<u32>,
     /// The pages past those: which one each place holds, and where it is.
-    keys: Vec<u64>,
-    at: Vec<u32>,
+    keys: Shared<u64>,
+    at: Shared<u32>,
     far: usize,
-    pages: Vec<[u32; PAGE as usize]>,
+    pages: Shared<[u32; PAGE as usize]>,
 }
 
 impl Default for Ids {
     fn default() -> Self {
-        Ids { near: Vec::new(), keys: vec![EMPTY; 16], at: vec![0; 16], far: 0, pages: Vec::new() }
+        Ids {
+            near: Shared::new(),
+            keys: Shared::from(vec![EMPTY; 16]),
+            at: Shared::from(vec![0; 16]),
+            far: 0,
+            pages: Shared::new(),
+        }
     }
 }
 
@@ -37,16 +45,25 @@ impl Ids {
     }
 
     /// The row of an id, or `NO_ROW`.
-    #[inline]
+    #[inline(always)]
     pub fn row(&self, id: u64) -> u32 {
         let page = self.page(id / PAGE);
         if page == NO_ROW { NO_ROW } else { self.pages[page as usize][(id % PAGE) as usize] }
     }
 
-    #[inline]
+    #[inline(always)]
     fn page(&self, key: u64) -> u32 {
-        if key < self.near.len() as u64 {
-            return self.near[key as usize];
+        if let Some(&page) = self.near.get_flat(key as usize) {
+            return page;
+        }
+        self.page_apart(key)
+    }
+
+    /// The page of a key that the near list holds apart from its run, or that is past it.
+    #[inline(never)]
+    fn page_apart(&self, key: u64) -> u32 {
+        if let Some(&page) = self.near.get(key as usize) {
+            return page;
         }
         let place = self.place(key);
         if self.keys[place] == EMPTY { NO_ROW } else { self.at[place] }
@@ -97,10 +114,10 @@ impl Ids {
 
     /// Puts every page where it is found now: in the near list, or in a hashed one of this size.
     fn hash_again(&mut self, size: usize) {
-        let keys = std::mem::replace(&mut self.keys, vec![EMPTY; size]);
-        let at = std::mem::replace(&mut self.at, vec![0; size]);
+        let keys = std::mem::replace(&mut self.keys, Shared::from(vec![EMPTY; size]));
+        let at = std::mem::replace(&mut self.at, Shared::from(vec![0; size]));
         self.far = 0;
-        for (key, page) in keys.into_iter().zip(at) {
+        for (&key, &page) in keys.iter().zip(at.iter()) {
             if key < self.near.len() as u64 {
                 self.near[key as usize] = page;
             } else if key != EMPTY {
@@ -113,7 +130,7 @@ impl Ids {
     pub fn in_order(&self) -> impl Iterator<Item = (u64, u32)> + '_ {
         let near = self.near.iter().zip(0..).filter(|&(&page, _)| page != NO_ROW).map(|(&page, key)| (key, page));
         let mut far: Vec<(u64, u32)> =
-            self.keys.iter().zip(&self.at).filter(|&(&key, _)| key != EMPTY).map(|(&key, &at)| (key, at)).collect();
+            self.keys.iter().zip(self.at.iter()).filter(|&(&key, _)| key != EMPTY).map(|(&key, &at)| (key, at)).collect();
         far.sort_unstable();
         near.chain(far).flat_map(move |(key, at)| {
             self.pages[at as usize]
@@ -124,8 +141,13 @@ impl Ids {
         })
     }
 
+    /// The same table for a state of the source, which shares it.
+    pub fn share(&mut self) -> Ids {
+        Ids { near: self.near.share(), keys: self.keys.share(), at: self.at.share(), far: self.far, pages: self.pages.share() }
+    }
+
     pub fn memory(&self) -> usize {
-        self.keys.capacity() * 8 + (self.near.capacity() + self.at.capacity()) * 4 + self.pages.capacity() * PAGE as usize * 4
+        self.keys.memory() + self.near.memory() + self.at.memory() + self.pages.memory()
     }
 }
 
