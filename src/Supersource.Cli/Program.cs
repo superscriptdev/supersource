@@ -516,7 +516,7 @@ public static class Program
                 return 3;
             }
 
-            File.Move(beside, path, true);
+            SourceWrite.Swap(beside, path);
 
             long delta = rewrittenLength - originalLength;
             Console.WriteLine(

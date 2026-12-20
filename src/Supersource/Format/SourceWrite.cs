@@ -91,9 +91,10 @@ public static class SourceWrite
                 beside, FileMode.Create, FileAccess.ReadWrite, FileShare.Read, WindowBytes))
             {
                 ToStream(in file, sink);
+                sink.Flush(true);
             }
 
-            File.Move(beside, path, true);
+            Swap(beside, path);
         }
         finally
         {
@@ -102,6 +103,77 @@ public static class SourceWrite
                 File.Delete(beside);
             }
         }
+    }
+
+    /// <summary>
+    /// Puts a written file in the place of another, once its bytes are on the disk. The new file must
+    /// begin with the format's magic, so a write that came out empty or zeroed never replaces a good
+    /// file. The file it replaces is kept first, as `PreviousOf` names it, so a write that is lost
+    /// anyway (the power going between the rename and the disk) leaves the version before it to open.
+    /// The caller flushes the new file to the disk (`Flush(true)`) before it calls this: without that,
+    /// the system may record the rename before the bytes, and a power cut leaves a file of zeros.
+    /// </summary>
+    public static void Swap(string beside, string path)
+    {
+        using (FileStream check = new FileStream(beside, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            Span<byte> head = stackalloc byte[Magic.Length];
+            if (check.Read(head) != Magic.Length || !head.SequenceEqual(Magic))
+            {
+                throw new IOException("the file written for " + path + " does not begin as a source does, so the file it would replace is kept");
+            }
+        }
+
+        if (File.Exists(path))
+        {
+            try
+            {
+                string previous = PreviousOf(path);
+                Directory.CreateDirectory(Path.GetDirectoryName(previous));
+                File.Copy(path, previous, true);
+            }
+            catch (IOException)
+            {
+                // The copy is a second line of defence; the flushed rename below is the first.
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
+        }
+
+        File.Move(beside, path, true);
+    }
+
+    /// <summary>
+    /// Writes a source's bytes to a file beside it and puts that file in its place, the bytes on the
+    /// disk before the rename (`Swap`). Every writer of a whole source goes this way.
+    /// </summary>
+    public static void SaveBytes(string path, byte[] bytes)
+    {
+        string writing = path + ".writing";
+        WriteFlushed(writing, bytes);
+        Swap(writing, path);
+    }
+
+    /// <summary>Writes bytes to a file and waits until the disk holds them.</summary>
+    public static void WriteFlushed(string path, byte[] bytes)
+    {
+        using FileStream sink = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.Read, WindowBytes);
+        sink.Write(bytes, 0, bytes.Length);
+        sink.Flush(true);
+    }
+
+    /// <summary>
+    /// Where the version a save replaced is kept: outside the project, so no repository sees it, under
+    /// the system's folder of temporary files, by the file's name and a hash of its whole path.
+    /// </summary>
+    public static string PreviousOf(string path)
+    {
+        string full = Path.GetFullPath(path);
+        Kinds.ContentHash hash = Kinds.ContentHash.Of(System.Text.Encoding.UTF8.GetBytes(full.ToLowerInvariant()));
+        string tag = hash.ToString();
+        if (tag.Length > 16) tag = tag.Substring(0, 16);
+        return Path.Combine(Path.GetTempPath(), "supersource-previous", tag + "-" + Path.GetFileName(full));
     }
 
     /// <summary>How much of the output is buffered before it is handed to the sink.</summary>
@@ -152,9 +224,10 @@ public static class SourceWrite
                 beside, FileMode.Create, FileAccess.ReadWrite, FileShare.Read, WindowBytes))
             {
                 Write(in file, sink, out written, blocks);
+                sink.Flush(true);
             }
 
-            File.Move(beside, path, true);
+            Swap(beside, path);
             Saved(ref file, in written);
             return true;
         }
@@ -577,11 +650,14 @@ public static class SourceWrite
             sink.Position = contentAt - 8;
             BinaryPrimitives.WriteUInt64LittleEndian(patch, (ulong)(end - contentAt));
             sink.Write(patch);
+            sink.Flush(true);
 
-            // Update the section count after appending the journal.
+            // The journal is on the disk before the header counts it, so a save cut short leaves the
+            // file as it was, with bytes after it that no reader reaches.
             sink.Position = Magic.Length + 2 + 2;
             BinaryPrimitives.WriteUInt32LittleEndian(patch.Slice(0, 4), (uint)(file.SectionOrderCount + 1));
             sink.Write(patch.Slice(0, 4));
+            sink.Flush(true);
         }
 
         if (file.SectionOrderCount == file.SectionOrder.Length)
