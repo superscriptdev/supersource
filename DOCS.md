@@ -539,5 +539,3 @@ tests/files/   sources to try a reader on, each with what it reads as
 ```
 
 `cargo test` runs them all, and the examples on this page.
-
-`src/Supersource` and `src/Supersource.Cli` are [a library in C#](src/Supersource/DOCS.md) for the files from before version 1.0.

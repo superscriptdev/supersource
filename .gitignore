@@ -1,11 +1,1 @@
-bin/
-obj/
-.vs/
-*.user
-*.suo
-*.userprefs
-*.DotSettings.user
-.idea/
-*.nupkg
-TestResults/
 target/
