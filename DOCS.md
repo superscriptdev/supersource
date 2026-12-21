@@ -313,7 +313,7 @@ text::cat(&shelf, root, Show::default(), &mut |line| println!("{line}"))?;
 | `kinds` | `Kinds`: the kinds and relations of a source with what each says, the records and enums they point at (`Shape` is either), and a payload put from one record into another |
 | `records` | the records, enums and kinds that some nodes declare, the nodes that declare them, and a source whose payloads are put into a changed declaration |
 | `file` | `File`: opening, saving, compacting, copies that hold some chunks, and the files of other programs |
-| `change` | `Step` and `Change`, the step between two states, merging, grafting, and a tree read again from something without ids |
+| `change` | `Step` and `Change`, the step between two states, a payload put together by parts, merging, grafting, and a tree read again from something without ids |
 | `external` | dependencies and the nodes that stand for ones in other sources |
 | `check`, `tree`, `build` | what is not as it should be, the hash of a tree, and builds |
 | `text` | `cat` and `put`, `print` for one payload, and `fields`, which reads a payload field by field as `print` does, with where each lies |
@@ -437,6 +437,33 @@ the copy up to the source, so the next step is found from there.
 
 Comparing matches nothing, since an id names the same node in both states. A text that changed is told word by word, a record field by
 field and a list item by item, so a small change of a large payload is a small step.
+
+#### A change of one payload
+
+A payload changes whole (`Set`), by some bytes in place of others (`Splice`), or by parts that put it together from the one before it
+(`Arrange`). An arrangement holds how many bytes it makes, the hash of the payload it starts from, and its parts in the order of the bytes
+they make:
+
+| Part | Says | For |
+|---|---|---|
+| `Keep` | so many bytes from a place in the payload before | what stayed, also where it moved to |
+| `New` | these bytes | what wasn't there |
+| `Add` | so many numbers from a place in the payload before, each with a difference added that wraps. A number has 1, 2, 4 or 8 bytes, and the differences lie in columns, all the first bytes, then all the second, so that packing finds what repeats. A fraction is added as the whole number of its bits, so the result is exact | a picture that faded, sound, points in space |
+| `Fill` | these bytes so many times | an area made clear |
+
+**Putting together is exact or refused.** Parts that start from another payload, reach outside it, or make more or fewer bytes than they
+say are refused, and the source stays as it was. The length is known before the first byte is made, and one over `parts::MOST` is
+refused, so a list from a stranger can't ask for more room than that. The step back finds what was kept or added to where it went and
+brings the rest as new bytes, and it is never longer than the payload before.
+
+`between` answers the shortest it finds: some splices, or an arrangement that keeps what moved and brings new bytes. `Add` and `Fill`
+come from whoever knows the content. `change::arranged(id, before, after, parts)` tries their parts and answers the change when the parts
+make `after`, and nothing when they don't. A merge goes by the two results, field by field and item by item, as for any change.
+
+The set of parts is closed. Every reader of a source knows it, so a change of a kind is put together without the kind's code, and a
+format that needs more says its change in a payload of its own, or sends the payload whole. `parts::write` and `parts::read` are the
+parts as bytes, as [FORMAT.md](FORMAT.md#a-payload-put-together-by-parts) has them, and `parts::found` and `parts::put_together` do the
+same for any run of bytes, such as a file.
 
 A merge decides each thing by itself: whether a node is there, its kind, each field and word of its payload, where it lies, its order
 and its references. What one side changed is taken. Where both changed one thing, ours stands and a decision says what theirs was.

@@ -477,6 +477,28 @@ A reader bounds what it takes by the bytes there are.
   that differ from what the index says, an id at or above the next id, text that is not UTF-8, bytes left over at the end of a block,
   and a block that another program would have written with other bytes, such as a number in more bytes than it takes.
 
+## A payload put together by parts
+
+A file holds one state of a source, and no change. A change of one payload travels between programs as parts, which put it together
+from the payload before it, and every reader of a source knows them. They are written so:
+
+| Written | Is |
+|---|---|
+| `hash` | the SHA-256 of the payload they start from |
+| `uvar` | how many bytes they make |
+| parts | each a `u8` that says which it is, then its fields, to the end of the bytes |
+
+| Part | `u8` | Fields | Makes |
+|---|---|---|---|
+| Keep | 0 | `uvar` from, `uvar` count | `count` bytes of the payload before, from `from` |
+| New | 1 | `uvar` count, then those bytes | the bytes |
+| Add | 2 | `u8` width, `uvar` from, `uvar` count, then `count` × `width` bytes | `count` numbers of `width` bytes from `from` in the payload before, little-endian, each with its difference added and the carry past `width` bytes dropped. The differences lie in columns: the first byte of each, then the second byte of each, and so on. The width is 1, 2, 4 or 8 |
+| Fill | 3 | `uvar` times, `uvar` count, then those bytes | the bytes, `times` times over |
+
+A reader refuses parts that start from another payload, read outside it, make another number of bytes than they say, or more than it
+allows, and it knows the length before it makes a byte. A part it doesn't know, a width that is none of the four, a fill of no bytes, and
+bytes left over in a part's fields are refused too.
+
 ## Test files
 
 `tests/files` has sources to try a reader on. Beside each `name.ss` is `name.txt`, with what it reads as.

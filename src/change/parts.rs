@@ -228,7 +228,7 @@ fn hash_of(bytes: &[u8]) -> u64 {
 
 /// Parts that keep what `after` has of `before`, wherever it lies there, and bring the rest as new bytes. Each block of the payload
 /// before is known by a hash of its bytes, and a hash that rolls along `after` finds them. It takes the time of reading both.
-pub(super) fn found(before: &[u8], after: &[u8]) -> Vec<Part> {
+pub fn found(before: &[u8], after: &[u8]) -> Vec<Part> {
     let mut parts = Vec::new();
     if before.len() < BLOCK || after.len() < BLOCK || before.len() / BLOCK > u32::MAX as usize {
         new(&mut parts, after);
@@ -276,6 +276,22 @@ pub fn arranged(id: Id, before: &[u8], after: &[u8], parts: Vec<Part>) -> Option
     check(before.len() as u64, length, &parts, u64::MAX).ok()?;
     let made = make(before, length, &parts);
     (made == after).then(|| Change::Arrange { id, length, from: Hash::of(before), parts })
+}
+
+/// How many bytes the parts make, or none when that is more than a number holds.
+pub fn makes(parts: &[Part]) -> Option<u64> {
+    parts.iter().try_fold(0u64, |all, part| all.checked_add(part.makes()?))
+}
+
+/// What parts as `write` writes them put together of some bytes, which are any run of them, such as a file. Parts that start from
+/// other bytes, reach outside them, make another length or more than `MOST` are refused.
+pub fn put_together(before: &[u8], written: &[u8]) -> Result<Vec<u8>, Refused> {
+    let (length, from, parts) = read(written)?;
+    check(before.len() as u64, length, &parts, MOST)?;
+    if Hash::of(before) != from {
+        return refuse("the parts start from other bytes".into());
+    }
+    Ok(make(before, length, &parts))
 }
 
 const KEEP: u8 = 0;

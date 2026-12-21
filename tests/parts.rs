@@ -301,3 +301,17 @@ fn a_large_picture_that_moved_or_was_cleared_changes_by_less_than_a_hundredth_of
     let whole = deflate(&faded, 6).len();
     assert!(change < whole, "{change} bytes for the change and {whole} for the picture");
 }
+
+#[test]
+fn parts_put_any_run_of_bytes_together_as_they_travel() {
+    let mut chance = Chance::new(5);
+    let before = chance.bytes(10_000);
+    let after = [&before[5000..], &chance.bytes(100)[..], &before[..5000]].concat();
+    let found = parts::found(&before, &after);
+    assert_eq!(parts::makes(&found), Some(after.len() as u64));
+    let written = parts::write(after.len() as u64, Hash::of(&before), &found);
+    assert!(written.len() < 200);
+    assert_eq!(parts::put_together(&before, &written).unwrap(), after);
+    assert!(parts::put_together(&after, &written).is_err(), "they start from other bytes");
+    assert!(parts::put_together(&before, &written[..written.len() - 1]).is_err());
+}
