@@ -19,7 +19,7 @@ mod value;
 
 pub use cat::{Show, cat, stamp};
 pub use put::{Put, Wrong, put};
-pub use value::{Cursor, Given, name, one, print, quote, read};
+pub use value::{Cursor, FieldRead, Given, fields, name, one, print, quote, read};
 
 use crate::kinds::{About, Identity, Kind, Kinds, Of, Relation};
 use crate::{Id, SourceId};

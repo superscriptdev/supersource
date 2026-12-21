@@ -159,7 +159,7 @@ fn field(kinds: &Kinds, field: &Field) -> String {
         name(&mut line, &field.name);
         line.push_str("  ");
     }
-    line.push_str(&holds(kinds, &field.holds));
+    line.push_str(&field.holds.word(kinds.shapes()));
     if field.count > 1 {
         line.push_str(&format!(" × {}", field.count));
     }
@@ -194,18 +194,3 @@ fn field(kinds: &Kinds, field: &Field) -> String {
     says.note.as_ref().map_or(line.clone(), |note| format!("{line}  // {}", shorter(&note.replace('\n', " "), 100)))
 }
 
-fn holds(kinds: &Kinds, holds: &Type) -> String {
-    match holds {
-        Type::Number(number) => number.word().into(),
-        Type::Raw(size) => super::count(*size as usize, "byte"),
-        Type::Text => "text".into(),
-        Type::Bytes => "bytes".into(),
-        Type::Reference => "reference".into(),
-        Type::List(item) => format!("list of {}", self::holds(kinds, item)),
-        Type::Shape(at) => match &kinds.shapes()[*at as usize] {
-            Shape::Record(record) if record.name.is_empty() => "record".into(),
-            Shape::Record(record) => record.name.clone(),
-            Shape::Enum(enum_) => format!("one of {}", enum_.name),
-        },
-    }
-}

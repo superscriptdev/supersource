@@ -316,7 +316,7 @@ text::cat(&shelf, root, Show::default(), &mut |line| println!("{line}"))?;
 | `change` | `Step` and `Change`, the step between two states, merging, grafting, and a tree read again from something without ids |
 | `external` | dependencies and the nodes that stand for ones in other sources |
 | `check`, `tree`, `build` | what is not as it should be, the hash of a tree, and builds |
-| `text` | `cat` and `put` |
+| `text` | `cat` and `put`, `print` for one payload, and `fields`, which reads a payload field by field as `print` does, with where each lies |
 | `cli` | the command line as a function, for a program with verbs of its own |
 
 ### Finding nodes

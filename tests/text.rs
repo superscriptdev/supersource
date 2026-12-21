@@ -6,7 +6,7 @@ use common::{BYTES, ByHand, Chance, FOLDER, LIBRARY, edit, empty, shapes};
 use supersource::file::{File, How};
 use supersource::kinds::shape::{Field, Number, Record, Says, Shape, Type};
 use supersource::kinds::{Identity, Kinds, Reads};
-use supersource::text::{Cursor, Show, cat, print, put, read, stamp};
+use supersource::text::{Cursor, FieldRead, Show, cat, fields, print, put, read, stamp};
 use supersource::{Id, Payload, Source, file, own};
 
 fn shown(source: &Source, id: Id, show: Show) -> String {
@@ -344,4 +344,50 @@ fn a_text_by_chance_is_put_or_refused() {
         }
     }
     let _: Kinds = source.kinds;
+}
+
+#[test]
+fn a_payload_reads_field_by_field_as_it_prints_with_where_each_lies() {
+    let mut source = empty(1);
+    let all = vec![
+        Field::new("wide", Type::Number(Number::U32), 0),
+        Field::new("tall", Type::Number(Number::U16), 4),
+        Field::body("cells", Type::List(Box::new(Type::Number(Number::U8)))),
+    ];
+    let shape = source.kinds.add_shape(Shape::Record(Record { size: 8, align: 4, fields: all, ..Record::default() })).unwrap();
+    let picture = source.kinds.use_kind(Identity::new(LIBRARY, 51), "picture");
+    source.kinds.describe(picture, 0, Reads::Shape(shape));
+    let bytes = [&9u32.to_le_bytes()[..], &3u16.to_le_bytes()[..], &[0, 0], &[7u8; 27][..]].concat();
+    let id = source.add_last(source.root(), picture, &bytes).unwrap();
+    let read = fields(&source.kinds, Reads::Shape(shape), source.payload(id)).unwrap().unwrap();
+    let row = |name: &str, holds: &str, value: &str, at: u64, size: u64| FieldRead {
+        name: name.into(),
+        holds: holds.into(),
+        value: value.into(),
+        at,
+        size,
+    };
+    assert_eq!(read, [row("wide", "u32", "9", 0, 4), row("tall", "u16", "3", 4, 2), row("cells", "list of u8", "<27 items>", 8, 27)]);
+    // A payload that doesn't fit its record reads by none, as it prints in hex.
+    assert_eq!(fields(&source.kinds, Reads::Shape(shape), Payload::Small(&[1, 2])).unwrap(), None);
+    assert_eq!(fields(&source.kinds, Reads::Unknown, Payload::Small(&[1, 2])).unwrap(), None);
+}
+
+#[test]
+fn every_field_lies_inside_its_payload_and_says_what_print_says() {
+    let mut chance = Chance::new(85);
+    for turn in 0..200 {
+        let kinds = shapes(&mut chance);
+        for at in 0..kinds.shapes().len() as u32 {
+            let reads = Reads::Shape(at);
+            let size = kinds.shapes()[at as usize].size() as usize;
+            let bytes = chance.bytes(size);
+            let Some(read) = fields(&kinds, reads, Payload::Small(&bytes)).unwrap() else { continue };
+            let (line, _) = print(&kinds, reads, Payload::Small(&bytes), true).unwrap();
+            for one in read {
+                assert!(one.at + one.size <= bytes.len() as u64, "turn {turn}: {one:?}");
+                assert!(one.size == 0 || line.contains(&one.value), "turn {turn}: {line} lacks {one:?}");
+            }
+        }
+    }
 }

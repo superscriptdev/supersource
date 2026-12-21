@@ -205,6 +205,84 @@ pub fn print(kinds: &Kinds, reads: Reads, payload: Payload, whole: bool) -> Resu
     Ok((if matches!(reads, Reads::Shape(_)) { format!("raw {digits}") } else { digits }, Vec::new()))
 }
 
+/// One field of a payload as the record its kind reads by has it: its name, empty for a record's one value, what it holds, its value as
+/// `print` writes it, and where its bytes lie in the payload.
+#[derive(Clone, PartialEq, Debug)]
+pub struct FieldRead {
+    pub name: String,
+    pub holds: String,
+    pub value: String,
+    pub at: u64,
+    pub size: u64,
+}
+
+/// The fields of a payload, read as `print` reads them: each field that lies in the record's own bytes, a field that is unset in a record
+/// whose fields may be, with an empty value, and the body after them, whose value says how many bytes or items it holds unless it is text.
+/// An enum is one field with no name. None for a payload that reads by no record or doesn't fit the one it reads by, which `print` writes
+/// in hex, as it does a payload whose text wouldn't give the same bytes back.
+pub fn fields(kinds: &Kinds, reads: Reads, payload: Payload) -> Result<Option<Vec<FieldRead>>, Lost> {
+    let Reads::Shape(at) = reads else { return Ok(None) };
+    let shapes = kinds.shapes();
+    let shape = &shapes[at as usize];
+    let size = shape.size();
+    let length = payload.len();
+    let body = body_of(shape);
+    if length < size || length > size && body.is_none() {
+        return Ok(None);
+    }
+    // Where `print` finds no text that gives the same bytes back, it writes them in hex, and so are they here.
+    if print(kinds, reads, payload, length - size <= LARGE as u64)?.0.starts_with("raw ") {
+        return Ok(None);
+    }
+    let head = match payload {
+        Payload::Small(bytes) => bytes[..size as usize].to_vec(),
+        Payload::Large(large) => large.read(0, size)?,
+    };
+    let printer = Printer { kinds, whole: true };
+    let mut all = Vec::new();
+    match shape {
+        Shape::Enum(_) => {
+            let mut value = String::new();
+            if printer.shape(&mut value, shape, &head).is_none() {
+                return Ok(None);
+            }
+            all.push(FieldRead { name: String::new(), holds: Type::Shape(at).word(shapes), value, at: 0, size });
+        }
+        Shape::Record(record) => {
+            for (place, field, one) in flat(record, shapes) {
+                let mut value = String::new();
+                let is_unset = record.partial && head[place / 8] & 1 << (place % 8) == 0;
+                if !is_unset && printer.field(&mut value, field, one, &head).is_none() {
+                    return Ok(None);
+                }
+                let holds = field.holds.word(shapes);
+                let holds = if field.count > 1 { format!("{holds} × {}", field.count) } else { holds };
+                all.push(FieldRead { name: field.name.clone(), holds, value, at: field.offset, size: one * field.count });
+            }
+        }
+    }
+    if let Some(field) = body.filter(|_| length > size) {
+        let tail = length - size;
+        let value = match (&field.holds, payload) {
+            (Type::Text, Payload::Small(bytes)) => match std::str::from_utf8(&bytes[size as usize..]) {
+                Ok(text) => {
+                    let mut quoted = String::new();
+                    quote(&mut quoted, text);
+                    quoted
+                }
+                Err(_) => format!("<{tail} bytes>"),
+            },
+            (Type::List(item), _) => match size_of(item, shapes).filter(|&one| one > 0) {
+                Some(one) => format!("<{} items>", tail / one),
+                None => format!("<{tail} bytes>"),
+            },
+            _ => format!("<{tail} bytes>"),
+        };
+        all.push(FieldRead { name: field.name.clone(), holds: field.holds.word(shapes), value, at: size, size: tail });
+    }
+    Ok(Some(all))
+}
+
 /// Whether a payload that reads one way has no bytes, so a line has no word of it.
 pub(super) fn takes_nothing(kinds: &Kinds, reads: Reads) -> bool {
     matches!(reads, Reads::Shape(at) if matches!(&kinds.shapes()[at as usize], shape if shape.size() == 0 && body_of(shape).is_none()))

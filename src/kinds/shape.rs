@@ -93,6 +93,25 @@ pub enum Type {
     Reference,
 }
 
+impl Type {
+    /// What a field holds, in the words `supersource` writes it in: `u8`, `text`, `list of u16`, or a record's name.
+    pub fn word(&self, shapes: &[Shape]) -> String {
+        match self {
+            Type::Number(number) => number.word().into(),
+            Type::Raw(size) => format!("{size} byte{}", if *size == 1 { "" } else { "s" }),
+            Type::Text => "text".into(),
+            Type::Bytes => "bytes".into(),
+            Type::Reference => "reference".into(),
+            Type::List(item) => format!("list of {}", item.word(shapes)),
+            Type::Shape(at) => match &shapes[*at as usize] {
+                Shape::Record(record) if record.name.is_empty() => "record".into(),
+                Shape::Record(record) => record.name.clone(),
+                Shape::Enum(enum_) => format!("one of {}", enum_.name),
+            },
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub enum Shape {
     Record(Record),
