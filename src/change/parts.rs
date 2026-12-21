@@ -218,6 +218,58 @@ pub(super) fn new(parts: &mut Vec<Part>, bytes: &[u8]) {
     }
 }
 
+/// Bytes this long are looked for where they lie in the payload before, so a run that moved is found once it is twice as long.
+const BLOCK: usize = 32;
+const MULTIPLY: u64 = 0x100_0000_01B3;
+
+fn hash_of(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0, |hash, &byte| hash.wrapping_mul(MULTIPLY).wrapping_add(byte as u64 + 1))
+}
+
+/// Parts that keep what `after` has of `before`, wherever it lies there, and bring the rest as new bytes. Each block of the payload
+/// before is known by a hash of its bytes, and a hash that rolls along `after` finds them. It takes the time of reading both.
+pub(super) fn found(before: &[u8], after: &[u8]) -> Vec<Part> {
+    let mut parts = Vec::new();
+    if before.len() < BLOCK || after.len() < BLOCK || before.len() / BLOCK > u32::MAX as usize {
+        new(&mut parts, after);
+        return parts;
+    }
+    let blocks = before.len() / BLOCK;
+    let bits = (blocks * 2).next_power_of_two().trailing_zeros().max(4);
+    let slot = |hash: u64| (hash.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - bits)) as usize;
+    // The first of the blocks that share a slot is kept.
+    let mut table = vec![u32::MAX; 1 << bits];
+    for block in (0..blocks).rev() {
+        table[slot(hash_of(&before[block * BLOCK..][..BLOCK]))] = block as u32;
+    }
+    let top = (1..BLOCK).fold(1u64, |all, _| all.wrapping_mul(MULTIPLY));
+    // What comes before `said` is in the parts, and `at` is where the block looked for begins.
+    let (mut said, mut at) = (0, 0);
+    let mut hash = hash_of(&after[..BLOCK]);
+    while at + BLOCK <= after.len() {
+        let block = table[slot(hash)];
+        let from = block as usize * BLOCK;
+        if block != u32::MAX && before[from..from + BLOCK] == after[at..at + BLOCK] {
+            let back = before[..from].iter().rev().zip(after[said..at].iter().rev()).take_while(|(one, two)| one == two).count();
+            let forth = before[from + BLOCK..].iter().zip(&after[at + BLOCK..]).take_while(|(one, two)| one == two).count();
+            new(&mut parts, &after[said..at - back]);
+            keep(&mut parts, (from - back) as u64, (back + BLOCK + forth) as u64);
+            (said, at) = (at + BLOCK + forth, at + BLOCK + forth);
+            if at + BLOCK <= after.len() {
+                hash = hash_of(&after[at..at + BLOCK]);
+            }
+            continue;
+        }
+        if at + BLOCK < after.len() {
+            let gone = (after[at] as u64 + 1).wrapping_mul(top);
+            hash = hash.wrapping_sub(gone).wrapping_mul(MULTIPLY).wrapping_add(after[at + BLOCK] as u64 + 1);
+        }
+        at += 1;
+    }
+    new(&mut parts, &after[said..]);
+    parts
+}
+
 /// The change that makes `after` of a node's payload `before` by these parts, or none when they make something else.
 pub fn arranged(id: Id, before: &[u8], after: &[u8], parts: Vec<Part>) -> Option<Change> {
     let length = after.len() as u64;

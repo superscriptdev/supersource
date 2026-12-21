@@ -1,7 +1,8 @@
 //! The step that makes one state of a source of another. There is nothing to match: an id names the same node in both.
 
 use super::regions::{Region, regions, rising};
-use super::{Change, Made, Step};
+use super::{Change, Made, Step, parts};
+use crate::Hash;
 use crate::kinds::units::{Body, Units};
 use crate::kinds::{Kind, Of, Reads};
 use crate::source::{Held, Moment, Payload, Refused, Source};
@@ -18,6 +19,8 @@ pub(super) fn whole(source: &Source, which: &str) -> Result<(), Refused> {
 
 /// A payload longer than this is taken whole when it changed, since looking inside it takes it into memory.
 const LONGEST: u64 = 1 << 28;
+/// Splices that bring fewer bytes than this are shorter than any arrangement, whose hash alone takes 32.
+const LOOK: u64 = 96;
 
 /// The changes that make `before` read as `after`. `before` learns the kinds that only `after` has, which the step names.
 pub fn between(before: &mut Source, after: &Source) -> Result<Step, Refused> {
@@ -98,7 +101,7 @@ impl<'a> Run<'a> {
 
     fn whole(&mut self) -> Result<(), Refused> {
         let after = self.after;
-if self.now.root().is_some() && self.now.root() != after.root() {
+        if self.now.root().is_some() && self.now.root() != after.root() {
             self.make(Change::Delete { id: self.now.root() })?;
         }
         if after.root().is_none() {
@@ -119,7 +122,8 @@ if self.now.root().is_some() && self.now.root() != after.root() {
     /// The same where these are all that changed, each after the node it lies in.
     fn nodes(&mut self, changed: &[Id]) -> Result<(), Refused> {
         // What went lay in one of them.
-        let held: Vec<Id> = changed.iter().flat_map(|&id| self.now.children(id)).filter(|&id| self.after.kind(id).is_none()).collect();
+        let held: Vec<Id> =
+            changed.iter().flat_map(|&id| self.now.children(id)).filter(|&id| self.after.kind(id).is_none()).collect();
         for &id in changed {
             self.node(id)?;
             self.children(id)?;
@@ -203,8 +207,18 @@ if self.now.root().is_some() && self.now.root() != after.root() {
             }
         };
         let regions = touching(payload_regions(units.as_ref(), was, want));
-        // A splice takes some bytes to say where it goes, so many small ones are more than the payload itself.
-        if regions.iter().map(|region| 8 + region.added).sum::<usize>() >= want.len() + 8 {
+        // A splice takes some bytes to say where it goes, so many small ones are more than the payload itself. Bytes that moved
+        // are kept where they lie, which is worth looking for once the splices bring more than an arrangement takes to say.
+        let spliced = regions.iter().map(|region| 8 + region.added as u64).sum::<u64>();
+        let whole = want.len() as u64 + 8;
+        if spliced > LOOK {
+            let found = parts::found(was, want);
+            if parts::size(want.len() as u64, &found) < spliced.min(whole) {
+                let arrange = Change::Arrange { id, length: want.len() as u64, from: Hash::of(was), parts: found };
+                return self.make(arrange);
+            }
+        }
+        if spliced >= whole {
             return self.make(set);
         }
         let splices: Vec<Change> = (regions.iter().rev())

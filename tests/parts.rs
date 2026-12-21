@@ -3,7 +3,8 @@
 mod common;
 
 use common::{BYTES, Chance, empty};
-use supersource::change::{Change, Part, Step, parts};
+use supersource::bytes::deflate::deflate;
+use supersource::change::{Change, Part, Step, arranged, between, parts};
 use supersource::file::state;
 use supersource::{Hash, Id, Source};
 
@@ -203,4 +204,100 @@ fn a_step_and_its_step_back_give_the_same_source_for_every_part() {
     assert!(
         matches!(&back[..], [Change::Arrange { parts, .. }] if *parts == [Part::Keep { from: 2000, count: 1000 }, Part::Keep { from: 0, count: 2000 }])
     );
+}
+
+/// The size of a change as it travels.
+fn size(change: &Change) -> u64 {
+    match change {
+        Change::Arrange { length, parts, .. } => parts::size(*length, parts),
+        Change::Splice { bytes, .. } => 8 + bytes.len() as u64,
+        Change::Set { payload, .. } => 8 + payload.payload().len(),
+        other => panic!("{other}"),
+    }
+}
+
+/// The step between two states that differ in one payload, made and taken back.
+fn between_payloads(before: &[u8], after: &[u8]) -> Vec<Change> {
+    let (mut first, id) = holding(before);
+    let mut second = first.clone();
+    second.set_payload(id, after).unwrap();
+    let step = between(&mut first, &second).unwrap();
+    let back = step.apply(&mut first).unwrap();
+    assert!(first.payload(id).to_vec().unwrap() == after);
+    back.apply(&mut first).unwrap();
+    assert!(first.payload(id).to_vec().unwrap() == before);
+    step.changes
+}
+
+#[test]
+fn between_keeps_bytes_that_moved_where_they_lie() {
+    let mut chance = Chance::new(3);
+    let before = chance.bytes(200_000);
+    // A part taken to the end, and a few bytes changed after it.
+    let mut after = [&before[..50_000], &before[100_000..], &before[50_000..100_000]].concat();
+    after[120_000..120_010].copy_from_slice(&[7; 10]);
+    let changes = between_payloads(&before, &after);
+    assert!(matches!(&changes[..], [Change::Arrange { parts, .. }] if parts.len() == 5), "{changes:?}");
+    assert!(size(&changes[0]) < 100);
+    // A word changed stays a splice, which is shorter.
+    let mut word = before.clone();
+    word[1000..1004].copy_from_slice(b"word");
+    assert!(matches!(&between_payloads(&before, &word)[..], [Change::Splice { .. }]));
+}
+
+#[test]
+fn arranged_answers_the_change_only_when_its_parts_make_what_is_after() {
+    let before = b"the red door at the end of the hall".to_vec();
+    let after = b"the red door at the end of the hall!!!!".to_vec();
+    let id = Id::new(1);
+    let fill = |times| vec![Part::Keep { from: 0, count: before.len() as u64 }, Part::Fill { times, bytes: b"!".to_vec().into() }];
+    let change = arranged(id, &before, &after, fill(4)).unwrap();
+    assert_eq!(change, Change::Arrange { id, length: after.len() as u64, from: Hash::of(&before), parts: fill(4) });
+    assert_eq!(arranged(id, &before, &after, fill(3)), None);
+    assert_eq!(arranged(id, &before, &after, vec![Part::Keep { from: 30, count: 39 }]), None);
+}
+
+/// A picture of 2,048 by 2,048 pixels of four bytes, which moved by three pixels, was cleared to half, or faded by a tenth.
+#[test]
+fn a_large_picture_that_moved_or_was_cleared_changes_by_less_than_a_hundredth_of_it() {
+    const SIDE: usize = 2048;
+    let row = SIDE * 4;
+    let mut chance = Chance::new(2048);
+    let picture = chance.bytes(SIDE * row);
+    let hundredth = picture.len() as u64 / 100;
+
+    // Three pixels to the right and three down, with clear pixels where nothing was.
+    let mut moved = vec![0; picture.len()];
+    for y in 3..SIDE {
+        moved[y * row + 12..(y + 1) * row].copy_from_slice(&picture[(y - 3) * row..(y - 2) * row - 12]);
+    }
+    let changes = between_payloads(&picture, &moved);
+    assert!(matches!(&changes[..], [Change::Arrange { .. }]), "{changes:?}");
+    assert!(size(&changes[0]) < hundredth, "{} bytes", size(&changes[0]));
+
+    // The lower half cleared, as an editor that knows it says.
+    let half = picture.len() / 2;
+    let cleared = [&picture[..half], &vec![0; half][..]].concat();
+    let parts = vec![Part::Keep { from: 0, count: half as u64 }, Part::Fill { times: half as u64 / 4, bytes: vec![0; 4].into() }];
+    let change = arranged(Id::new(1), &picture, &cleared, parts).unwrap();
+    assert!(size(&change) < hundredth);
+    let (mut source, id) = holding(&picture);
+    let Change::Arrange { length, from, parts, .. } = change else { unreachable!() };
+    let back = Change::Arrange { id, length, from, parts }.apply(&mut source).unwrap();
+    assert!(source.payload(id).to_vec().unwrap() == cleared);
+    // The step back keeps the half that stayed and brings the other.
+    assert!(matches!(&back[..], [Change::Arrange { parts, .. }] if parts.len() == 2));
+    back[0].apply(&mut source).unwrap();
+    assert!(source.payload(id).to_vec().unwrap() == picture);
+
+    // Faded by a tenth: each byte of each pixel less a tenth of it. Packed, the differences take less than the new picture.
+    let faded: Vec<u8> = picture.iter().map(|byte| byte - byte / 10).collect();
+    let differences: Vec<u8> = picture.iter().zip(&faded).map(|(was, now)| now.wrapping_sub(*was)).collect();
+    let parts = vec![Part::Add { from: 0, width: 1, differences: differences.into() }];
+    let Change::Arrange { length, from, parts, .. } = arranged(Id::new(1), &picture, &faded, parts).unwrap() else {
+        unreachable!()
+    };
+    let change = deflate(&parts::write(length, from, &parts), 6).len();
+    let whole = deflate(&faded, 6).len();
+    assert!(change < whole, "{change} bytes for the change and {whole} for the picture");
 }
