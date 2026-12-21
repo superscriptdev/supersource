@@ -128,7 +128,7 @@ pub fn put(call: &mut Call) -> Done {
 fn touched(change: &Change) -> Option<Id> {
     match change {
         Change::Add { id, .. } | Change::Retype { id, .. } | Change::Set { id, .. } => Some(*id),
-        Change::Splice { id, .. } | Change::Connect { id, .. } => Some(*id),
+        Change::Splice { id, .. } | Change::Arrange { id, .. } | Change::Connect { id, .. } => Some(*id),
         _ => None,
     }
 }

@@ -6,17 +6,19 @@
 mod compare;
 mod graft;
 mod merge;
+pub mod parts;
 mod payload;
 pub mod regions;
 mod rewrite;
 
 use crate::kinds::{About, Kind, Of, Relation};
-use crate::source::{Content, Payload, Refused, Source};
-use crate::{Id, hex};
+use crate::source::{Content, Held, Payload, Refused, Source};
+use crate::{Hash, Id, hex};
 pub(crate) use compare::among;
 pub use compare::{between, follow};
 pub use graft::graft;
 pub use merge::{Decision, How, Merged, What, merge};
+pub use parts::{Part, arranged};
 pub use rewrite::{Rewritten, matched, rewrite};
 use std::fmt;
 
@@ -54,6 +56,14 @@ pub enum Change {
         at: u64,
         count: u64,
         bytes: Box<[u8]>,
+    },
+    /// The payload put together by `parts` from the one whose hash is `from`, `length` bytes in all. A payload that isn't that one is
+    /// refused, and so are parts that reach outside it or make another length.
+    Arrange {
+        id: Id,
+        length: u64,
+        from: Hash,
+        parts: Vec<Part>,
     },
     Connect {
         id: Id,
@@ -156,6 +166,29 @@ impl Change {
                 source.splice(*id, *at, *count, bytes)?;
                 Change::Splice { id: *id, at: *at, count: bytes.len() as u64, bytes: before }
             }
+            Change::Arrange { id, length, from, parts } => {
+                match source.held(*id) {
+                    Held::Here => {}
+                    Held::NotRead => return Err(Refused(format!("{id} is not read yet"))),
+                    Held::Gone => return Err(Refused(format!("there is no node {id}"))),
+                }
+                let was = source.payload(*id);
+                parts::check(was.len(), *length, parts, parts::MOST)?;
+                let before = was.to_vec().map_err(|why| Refused(why.to_string()))?;
+                if Hash::of(&before) != *from {
+                    return Err(Refused(format!("the parts of {id} start from another payload")));
+                }
+                let after = parts::make(&before, *length, parts);
+                let back = parts::back(&before, &after, parts);
+                // The step back is never longer than the payload it puts back.
+                let back = if parts::size(before.len() as u64, &back) < before.len() as u64 {
+                    Change::Arrange { id: *id, length: before.len() as u64, from: Hash::of(&after), parts: back }
+                } else {
+                    Change::Set { id: *id, payload: source.payload(*id).own() }
+                };
+                source.set_payload(*id, &after)?;
+                back
+            }
             Change::Connect { id, place, relation, target, data } => {
                 let place = (*place).min(source.references(*id).len());
                 source.connect(*id, place, *relation, *target, data)?;
@@ -223,6 +256,7 @@ impl fmt::Display for Change {
                 write!(f, "splice {id} at {at}, {count} bytes to {}", if bytes.is_empty() { "none".into() } else { hex(bytes) })
             }
             Change::Splice { id, at, count, bytes } => write!(f, "splice {id} at {at}, {count} bytes to {} bytes", bytes.len()),
+            Change::Arrange { id, length, parts, .. } => write!(f, "arrange {id} of {} parts, {length} bytes", parts.len()),
             Change::Connect { id, place, relation, target, data } => {
                 write!(f, "connect {id} to {target} {}, relation {} {}", at(place), relation.0, hex(data))
             }
