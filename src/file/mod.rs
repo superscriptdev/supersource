@@ -320,6 +320,10 @@ impl File {
                     to.seek(SeekFrom::Start(Slot::place(slot.generation)))?;
                     to.write_all(&slot.write())?;
                     to.sync_data()?;
+                    // One that swaps whole files asks nobody. What was added is then in a file without a name.
+                    if !alone::leads_to(path, &to)? {
+                        return Err(Failed::Newer);
+                    }
                 }
                 store = self.index.store.clone();
             }
@@ -500,6 +504,35 @@ mod tests {
                 let _ = stand_ins(&file.head, read.kinds.clone(), &Index::new(file.index.store.clone(), chunks));
             }
         }
+    }
+
+    #[test]
+    fn a_file_that_another_took_the_place_of_meanwhile_is_not_saved_into() {
+        let path = std::env::temp_dir().join(format!("supersource-swapped-{}.ss", std::process::id()));
+        let source = made(&mut Chance::new(4), 200);
+        create(&path, &source, How::default()).unwrap();
+        let (mut file, mut read) = File::read(&path).unwrap();
+        let root = read.root();
+        read.set_payload(root, b"changed").unwrap();
+        let theirs = write(&made(&mut Chance::new(5), 100), How::default()).unwrap();
+        let swap = || {
+            let beside = path.with_extension("theirs");
+            std::fs::write(&beside, &theirs).unwrap();
+            std::fs::rename(&beside, &path).unwrap();
+        };
+        let cut = file.cut(&mut read).unwrap();
+        let saved = file.append(How::default(), |file, out| {
+            swap();
+            Ok((write_to(&read, &cut, How::default(), out, Some(file))?, read.kinds.clone()))
+        });
+        assert_eq!(saved, Err(Failed::Newer));
+        assert!(std::fs::read(&path).unwrap() == theirs);
+
+        let (file, _) = File::open(&path).unwrap();
+        let copied = file.packed_at(&path, How::default(), swap);
+        assert_eq!(copied, Err(Failed::Newer));
+        assert!(std::fs::read(&path).unwrap() == theirs);
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

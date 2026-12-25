@@ -4,7 +4,7 @@ use super::chunks::{AT_ONCE, Index};
 use super::index::{self, Chunk, Head, Named};
 use super::store::{Place, Store};
 use super::write::{Made, Out, file_at, file_bytes, pack, place};
-use super::{Failed, File, How, beside};
+use super::{Failed, File, How, alone, beside};
 use crate::Hash;
 use crate::bytes::Corrupt;
 use crate::source::{Lost, Source};
@@ -39,10 +39,18 @@ impl File {
             let bytes = self.copy_bytes(how, &|_| Keep::Whole)?;
             return self.moved_to(Store::Memory(bytes));
         };
-        let alone = self.alone(&path)?;
-        self.copy(&path, how, &|_| Keep::Whole)?;
-        drop(alone);
+        self.packed_at(&path, how, || {})?;
         self.moved_to(Store::Disk(std::fs::File::open(&path)?))
+    }
+
+    /// Puts a whole copy in the file's place, unless another program put one of its own there before it was made.
+    pub(super) fn packed_at(&self, path: &Path, how: How, made: impl FnOnce()) -> Result<(), Failed> {
+        let alone = self.alone(path)?;
+        file_at(path, how, |out| {
+            let head = self.copy_to(out, how, &|_| Keep::Whole)?;
+            made();
+            if alone::leads_to(path, &alone)? { Ok(head) } else { Err(Failed::Newer) }
+        })
     }
 
     /// Names where everything lies in a new file of the same state.
