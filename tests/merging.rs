@@ -387,6 +387,51 @@ fn references_both_added_are_all_there() {
 }
 
 #[test]
+fn what_is_said_of_a_relation_is_kept_from_either_side_as_of_a_kind() {
+    let (mut common, _, ids) = folders("a b");
+    common.connect(ids[0], 0, USES, ids[1], &[]).unwrap();
+    let (relation, kind) = (Of::Relation(USES), Of::Kind(FOLDER));
+    let name = |source: &Source, of: Of| source.kinds.about(of).name.clone();
+    let call = |of: Of, name: &'static str| {
+        move |side: &mut Source| {
+            let about = side.kinds.about(of).clone();
+            side.say(of, name, about.facts, about.reads);
+        }
+    };
+    let words = |side: &mut Source| side.set_payload(ids[1], b"B").unwrap();
+    for of in [relation, kind] {
+        // Beside an edit of the other side, and beside nothing.
+        for result in [
+            merged(&common, words, call(of, "theirs")),
+            merged(&common, call(of, "theirs"), words),
+            merged(&common, |_| (), call(of, "theirs")),
+            merged(&common, call(of, "theirs"), |_| ()),
+        ] {
+            assert_eq!((name(&result.source, of), said(&result)), ("theirs".into(), vec![]), "{of:?}");
+        }
+        let result = merged(&common, words, call(of, "theirs"));
+        assert_eq!(text(&result.source, ids[1]), "B");
+        // Two that say something else are a conflict, and two that say the same are not.
+        let result = merged(&common, call(of, "ours"), call(of, "theirs"));
+        assert_eq!((name(&result.source, of), said(&result)), ("ours".into(), vec![(Id::NONE, What::Said(of), How::Conflict)]));
+        let result = merged(&common, call(of, "same"), call(of, "same"));
+        assert_eq!((name(&result.source, of), said(&result)), ("same".into(), vec![]));
+    }
+
+    // How the bytes of a relation read is said of it too.
+    let reads = |side: &mut Source| side.say(relation, "uses", 0, side.kinds.kind(FOLDER).reads);
+    for result in [merged(&common, words, reads), merged(&common, reads, words)] {
+        let kinds = &result.source.kinds;
+        assert_eq!((kinds.about(relation).reads, said(&result)), (kinds.kind(FOLDER).reads, vec![]));
+    }
+
+    // A side that says the same as before counts as unchanged, so the other is the merge as it stands.
+    let result = merged(&common, words, |_| ());
+    assert_eq!((name(&result.source, relation), text(&result.source, ids[1])), (name(&common, relation), "B".into()));
+    assert_eq!((said(&result), result.ids.len()), (vec![], 0));
+}
+
+#[test]
 fn states_of_two_sources_are_not_merged() {
     assert!(merge(&empty(1), &empty(1), &empty(2)).is_err());
 }

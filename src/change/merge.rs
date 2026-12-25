@@ -811,16 +811,20 @@ fn following(run: &[Id], before: &HashSet<Id>) -> HashMap<Id, Vec<Id>> {
     found
 }
 
-/// Whether two sources have the same nodes, and say the same of their kinds.
+/// Whether two sources have the same nodes, and say the same of their kinds and relations.
 fn same_state(one: &Source, two: &Source) -> bool {
     let kinds: Vec<Option<Kind>> = one.kinds.kinds().iter().map(|about| two.kinds.find(about.identity)).collect();
     let relations: Vec<_> = one.kinds.relations().iter().map(|about| two.kinds.find_relation(about.identity)).collect();
     if (one.len(), one.root()) != (two.len(), two.root()) {
         return false;
     }
-    let said = one.used().0.all(|kind| {
+    let (mut used_kinds, mut used_relations) = one.used();
+    let said = used_kinds.all(|kind| {
         let there = kinds[kind.0 as usize];
         there.is_some_and(|there| one.kinds.same(one.kinds.kind(kind), &two.kinds, two.kinds.kind(there)))
+    }) && used_relations.all(|relation| {
+        let there = relations[relation.0 as usize];
+        there.is_some_and(|there| one.kinds.same(one.kinds.relation(relation), &two.kinds, two.kinds.relation(there)))
     });
     said && one.walk(one.root()).all(|id| {
         two.held(id) == Held::Here
